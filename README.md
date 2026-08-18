@@ -1,3 +1,5 @@
+[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/guy2es-gmat-mcp-badge.png)](https://mseep.ai/app/guy2es-gmat-mcp)
+
 # gmat-mcp
 
 ⚠️ Note: This project is currently under development.
