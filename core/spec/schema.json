@@ -1,0 +1,1231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gmat-mcp/spec/v1/mission.json",
+  "$defs": {
+    "Achieve": {
+      "additionalProperties": false,
+      "properties": {
+        "spacecraft": {
+          "maxLength": 64,
+          "title": "Spacecraft",
+          "type": "string"
+        },
+        "quantity": {
+          "enum": [
+            "apoapsis_radius_km",
+            "periapsis_radius_km",
+            "apoapsis_altitude_km",
+            "periapsis_altitude_km",
+            "sma_km",
+            "ecc",
+            "period_sec",
+            "inc_deg"
+          ],
+          "title": "Quantity",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        },
+        "tolerance": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Defaults per quantity.",
+          "title": "Tolerance"
+        }
+      },
+      "required": [
+        "spacecraft",
+        "quantity",
+        "value"
+      ],
+      "title": "Achieve",
+      "type": "object"
+    },
+    "CartesianState": {
+      "additionalProperties": false,
+      "description": "Position and velocity, Earth-centered.",
+      "properties": {
+        "type": {
+          "const": "cartesian",
+          "title": "Type",
+          "type": "string"
+        },
+        "position_km": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Position Km",
+          "type": "array"
+        },
+        "velocity_km_s": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Velocity Km S",
+          "type": "array"
+        },
+        "frame": {
+          "default": "EarthMJ2000Eq",
+          "enum": [
+            "EarthMJ2000Eq",
+            "TEME"
+          ],
+          "title": "Frame",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "position_km",
+        "velocity_km_s"
+      ],
+      "title": "CartesianState",
+      "type": "object"
+    },
+    "Drag": {
+      "additionalProperties": false,
+      "description": "Atmospheric drag, constant solar and geomagnetic flux.",
+      "properties": {
+        "model": {
+          "default": "MSISE90",
+          "enum": [
+            "MSISE90",
+            "JacchiaRoberts",
+            "Exponential"
+          ],
+          "title": "Model",
+          "type": "string"
+        },
+        "f107": {
+          "default": 150.0,
+          "description": "Daily F10.7 solar flux (sfu).",
+          "exclusiveMinimum": 0,
+          "title": "F107",
+          "type": "number"
+        },
+        "f107a": {
+          "default": 150.0,
+          "description": "81-day average F10.7 (sfu).",
+          "exclusiveMinimum": 0,
+          "title": "F107A",
+          "type": "number"
+        },
+        "kp": {
+          "default": 3.0,
+          "description": "Geomagnetic index Kp.",
+          "maximum": 9,
+          "minimum": 0,
+          "title": "Kp",
+          "type": "number"
+        }
+      },
+      "title": "Drag",
+      "type": "object"
+    },
+    "Ephemeris": {
+      "additionalProperties": false,
+      "description": "CCSDS OEM ephemeris, EarthMJ2000Eq.",
+      "properties": {
+        "type": {
+          "const": "ephemeris",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 64,
+          "title": "Name",
+          "type": "string"
+        },
+        "spacecraft": {
+          "maxLength": 64,
+          "title": "Spacecraft",
+          "type": "string"
+        },
+        "format": {
+          "const": "CCSDS-OEM",
+          "default": "CCSDS-OEM",
+          "title": "Format",
+          "type": "string"
+        },
+        "step_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Fixed output step; defaults to integrator steps.",
+          "title": "Step S"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Defaults to <name>.oem.",
+          "title": "File"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "spacecraft"
+      ],
+      "title": "Ephemeris",
+      "type": "object"
+    },
+    "FiniteBurn": {
+      "additionalProperties": false,
+      "description": "Continuous thrust for duration_s, propagated with the given propagator.\nThe burn stops early when the tank runs dry (see checks.fuel_plan).",
+      "properties": {
+        "type": {
+          "const": "finite_burn",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Defaults to FiniteBurn<n>.",
+          "title": "Name"
+        },
+        "spacecraft": {
+          "maxLength": 64,
+          "title": "Spacecraft",
+          "type": "string"
+        },
+        "thruster": {
+          "maxLength": 64,
+          "title": "Thruster",
+          "type": "string"
+        },
+        "propagator": {
+          "maxLength": 64,
+          "title": "Propagator",
+          "type": "string"
+        },
+        "duration_s": {
+          "exclusiveMinimum": 0,
+          "title": "Duration S",
+          "type": "number"
+        },
+        "direction": {
+          "anyOf": [
+            {
+              "enum": [
+                "prograde",
+                "retrograde",
+                "normal",
+                "antinormal"
+              ],
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          ],
+          "default": "prograde",
+          "description": "A named VNB direction, or a VNB vector.",
+          "title": "Direction"
+        }
+      },
+      "required": [
+        "type",
+        "spacecraft",
+        "thruster",
+        "propagator",
+        "duration_s"
+      ],
+      "title": "FiniteBurn",
+      "type": "object"
+    },
+    "ForceModel": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "title": "Name",
+          "type": "string"
+        },
+        "gravity": {
+          "$ref": "#/$defs/Gravity"
+        },
+        "third_bodies": {
+          "default": [],
+          "description": "Point-mass third bodies (DE421).",
+          "items": {
+            "enum": [
+              "Luna",
+              "Sun",
+              "Jupiter",
+              "Mars",
+              "Venus"
+            ],
+            "type": "string"
+          },
+          "title": "Third Bodies",
+          "type": "array"
+        },
+        "drag": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Drag"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "srp": {
+          "default": false,
+          "description": "Solar radiation pressure (spherical model).",
+          "title": "Srp",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ForceModel",
+      "type": "object"
+    },
+    "Gravity": {
+      "additionalProperties": false,
+      "description": "Earth gravity: degree 0 is the point mass.",
+      "properties": {
+        "degree": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Degree",
+          "type": "integer"
+        },
+        "order": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Defaults to the degree.",
+          "title": "Order"
+        },
+        "file": {
+          "default": "JGM3",
+          "enum": [
+            "JGM2",
+            "JGM3",
+            "EGM96"
+          ],
+          "title": "File",
+          "type": "string"
+        }
+      },
+      "title": "Gravity",
+      "type": "object"
+    },
+    "ImpulsiveBurn": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "impulsive_burn",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Defaults to Burn<n>; required when a target varies this burn.",
+          "title": "Name"
+        },
+        "spacecraft": {
+          "maxLength": 64,
+          "title": "Spacecraft",
+          "type": "string"
+        },
+        "frame": {
+          "default": "VNB",
+          "description": "VNB, LVLH and MJ2000Eq axes are Earth-centered local frames; Inertial is EarthMJ2000Eq.",
+          "enum": [
+            "VNB",
+            "LVLH",
+            "MJ2000Eq",
+            "Inertial"
+          ],
+          "title": "Frame",
+          "type": "string"
+        },
+        "delta_v_km_s": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Delta V Km S",
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "spacecraft",
+        "delta_v_km_s"
+      ],
+      "title": "ImpulsiveBurn",
+      "type": "object"
+    },
+    "KeplerianState": {
+      "additionalProperties": false,
+      "description": "Osculating Keplerian elements, Earth-centered, EarthMJ2000Eq.",
+      "properties": {
+        "type": {
+          "const": "keplerian",
+          "title": "Type",
+          "type": "string"
+        },
+        "sma_km": {
+          "description": "Semi-major axis (km); negative for a hyperbola.",
+          "title": "Sma Km",
+          "type": "number"
+        },
+        "ecc": {
+          "description": "Eccentricity (1 = parabola, not supported).",
+          "minimum": 0,
+          "title": "Ecc",
+          "type": "number"
+        },
+        "inc_deg": {
+          "description": "Inclination (deg).",
+          "maximum": 180,
+          "minimum": 0,
+          "title": "Inc Deg",
+          "type": "number"
+        },
+        "raan_deg": {
+          "default": 0.0,
+          "description": "Right ascension of the ascending node (deg).",
+          "title": "Raan Deg",
+          "type": "number"
+        },
+        "aop_deg": {
+          "default": 0.0,
+          "description": "Argument of periapsis (deg).",
+          "title": "Aop Deg",
+          "type": "number"
+        },
+        "ta_deg": {
+          "default": 0.0,
+          "description": "True anomaly (deg).",
+          "title": "Ta Deg",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "sma_km",
+        "ecc",
+        "inc_deg"
+      ],
+      "title": "KeplerianState",
+      "type": "object"
+    },
+    "Propagate": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "propagate",
+          "title": "Type",
+          "type": "string"
+        },
+        "propagator": {
+          "maxLength": 64,
+          "title": "Propagator",
+          "type": "string"
+        },
+        "spacecraft": {
+          "items": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Spacecraft",
+          "type": "array"
+        },
+        "stop": {
+          "discriminator": {
+            "mapping": {
+              "altitude": "#/$defs/StopAltitude",
+              "apsis": "#/$defs/StopApsis",
+              "duration": "#/$defs/StopDuration",
+              "elapsed_days": "#/$defs/StopElapsedDays"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/StopDuration"
+            },
+            {
+              "$ref": "#/$defs/StopElapsedDays"
+            },
+            {
+              "$ref": "#/$defs/StopApsis"
+            },
+            {
+              "$ref": "#/$defs/StopAltitude"
+            }
+          ],
+          "title": "Stop"
+        },
+        "max_days": {
+          "default": 30.0,
+          "description": "Safety bound for event stops (apsis, altitude) that may never happen; ignored for duration stops.",
+          "exclusiveMinimum": 0,
+          "title": "Max Days",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "propagator",
+        "spacecraft",
+        "stop"
+      ],
+      "title": "Propagate",
+      "type": "object"
+    },
+    "Propagator": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "title": "Name",
+          "type": "string"
+        },
+        "force_model": {
+          "description": "Name of a force model of this mission.",
+          "maxLength": 64,
+          "title": "Force Model",
+          "type": "string"
+        },
+        "integrator": {
+          "default": "PrinceDormand78",
+          "enum": [
+            "PrinceDormand78",
+            "RungeKutta89"
+          ],
+          "title": "Integrator",
+          "type": "string"
+        },
+        "initial_step_s": {
+          "default": 60.0,
+          "exclusiveMinimum": 0,
+          "title": "Initial Step S",
+          "type": "number"
+        },
+        "accuracy": {
+          "default": 1e-12,
+          "exclusiveMinimum": 0,
+          "title": "Accuracy",
+          "type": "number"
+        },
+        "min_step_s": {
+          "default": 0.0,
+          "minimum": 0,
+          "title": "Min Step S",
+          "type": "number"
+        },
+        "max_step_s": {
+          "default": 2700.0,
+          "exclusiveMinimum": 0,
+          "title": "Max Step S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "force_model"
+      ],
+      "title": "Propagator",
+      "type": "object"
+    },
+    "Report": {
+      "additionalProperties": false,
+      "description": "Text table, one row per integrator step.",
+      "properties": {
+        "type": {
+          "const": "report",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 64,
+          "title": "Name",
+          "type": "string"
+        },
+        "spacecraft": {
+          "maxLength": 64,
+          "title": "Spacecraft",
+          "type": "string"
+        },
+        "fields": {
+          "default": [
+            "epoch_utc",
+            "sma_km",
+            "ecc",
+            "inc_deg",
+            "raan_deg",
+            "aop_deg",
+            "ta_deg"
+          ],
+          "items": {
+            "enum": [
+              "epoch_utc",
+              "elapsed_s",
+              "x_km",
+              "y_km",
+              "z_km",
+              "vx_km_s",
+              "vy_km_s",
+              "vz_km_s",
+              "sma_km",
+              "ecc",
+              "inc_deg",
+              "raan_deg",
+              "aop_deg",
+              "ta_deg",
+              "altitude_km",
+              "total_mass_kg"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Fields",
+          "type": "array"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Defaults to <name>.txt.",
+          "title": "File"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "spacecraft"
+      ],
+      "title": "Report",
+      "type": "object"
+    },
+    "Spacecraft": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "title": "Name",
+          "type": "string"
+        },
+        "epoch": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Initial epoch (UTC); defaults to the mission epoch. Not allowed with a TLE, which carries its own epoch.",
+          "title": "Epoch"
+        },
+        "state": {
+          "discriminator": {
+            "mapping": {
+              "cartesian": "#/$defs/CartesianState",
+              "keplerian": "#/$defs/KeplerianState",
+              "tle": "#/$defs/TleState"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/KeplerianState"
+            },
+            {
+              "$ref": "#/$defs/CartesianState"
+            },
+            {
+              "$ref": "#/$defs/TleState"
+            }
+          ],
+          "title": "State"
+        },
+        "dry_mass_kg": {
+          "default": 850.0,
+          "exclusiveMinimum": 0,
+          "title": "Dry Mass Kg",
+          "type": "number"
+        },
+        "cd": {
+          "default": 2.2,
+          "description": "Drag coefficient.",
+          "exclusiveMinimum": 0,
+          "title": "Cd",
+          "type": "number"
+        },
+        "drag_area_m2": {
+          "default": 15.0,
+          "minimum": 0,
+          "title": "Drag Area M2",
+          "type": "number"
+        },
+        "cr": {
+          "default": 1.8,
+          "description": "Reflectivity coefficient (SRP).",
+          "maximum": 2,
+          "minimum": 0,
+          "title": "Cr",
+          "type": "number"
+        },
+        "srp_area_m2": {
+          "default": 1.0,
+          "minimum": 0,
+          "title": "Srp Area M2",
+          "type": "number"
+        },
+        "tanks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Tank"
+          },
+          "title": "Tanks",
+          "type": "array"
+        },
+        "thrusters": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Thruster"
+          },
+          "title": "Thrusters",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "state"
+      ],
+      "title": "Spacecraft",
+      "type": "object"
+    },
+    "StopAltitude": {
+      "additionalProperties": false,
+      "description": "Stops when the altitude above the Earth ellipsoid crosses a value.",
+      "properties": {
+        "type": {
+          "const": "altitude",
+          "title": "Type",
+          "type": "string"
+        },
+        "altitude_km": {
+          "title": "Altitude Km",
+          "type": "number"
+        },
+        "spacecraft": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whose altitude; defaults to the first propagated spacecraft.",
+          "title": "Spacecraft"
+        }
+      },
+      "required": [
+        "type",
+        "altitude_km"
+      ],
+      "title": "StopAltitude",
+      "type": "object"
+    },
+    "StopApsis": {
+      "additionalProperties": false,
+      "description": "Stops at the next apoapsis or periapsis.",
+      "properties": {
+        "type": {
+          "const": "apsis",
+          "title": "Type",
+          "type": "string"
+        },
+        "apsis": {
+          "enum": [
+            "apoapsis",
+            "periapsis"
+          ],
+          "title": "Apsis",
+          "type": "string"
+        },
+        "spacecraft": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whose apsis; defaults to the first propagated spacecraft.",
+          "title": "Spacecraft"
+        }
+      },
+      "required": [
+        "type",
+        "apsis"
+      ],
+      "title": "StopApsis",
+      "type": "object"
+    },
+    "StopDuration": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "duration",
+          "title": "Type",
+          "type": "string"
+        },
+        "seconds": {
+          "exclusiveMinimum": 0,
+          "title": "Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "seconds"
+      ],
+      "title": "StopDuration",
+      "type": "object"
+    },
+    "StopElapsedDays": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "elapsed_days",
+          "title": "Type",
+          "type": "string"
+        },
+        "days": {
+          "exclusiveMinimum": 0,
+          "title": "Days",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "days"
+      ],
+      "title": "StopElapsedDays",
+      "type": "object"
+    },
+    "Tank": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "title": "Name",
+          "type": "string"
+        },
+        "fuel_mass_kg": {
+          "exclusiveMinimum": 0,
+          "title": "Fuel Mass Kg",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "fuel_mass_kg"
+      ],
+      "title": "Tank",
+      "type": "object"
+    },
+    "Target": {
+      "additionalProperties": false,
+      "description": "Differential corrector: varies burn components until every Achieve goal\nis met at the end of the body, then keeps the converged burns.",
+      "properties": {
+        "type": {
+          "const": "target",
+          "title": "Type",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Solver name; defaults to DC<n>.",
+          "title": "Name"
+        },
+        "max_iterations": {
+          "default": 60,
+          "maximum": 1000,
+          "minimum": 1,
+          "title": "Max Iterations",
+          "type": "integer"
+        },
+        "body": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "impulsive_burn": "#/$defs/ImpulsiveBurn",
+                "propagate": "#/$defs/Propagate"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Propagate"
+              },
+              {
+                "$ref": "#/$defs/ImpulsiveBurn"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Body",
+          "type": "array"
+        },
+        "vary": {
+          "items": {
+            "$ref": "#/$defs/Vary"
+          },
+          "minItems": 1,
+          "title": "Vary",
+          "type": "array"
+        },
+        "achieve": {
+          "items": {
+            "$ref": "#/$defs/Achieve"
+          },
+          "minItems": 1,
+          "title": "Achieve",
+          "type": "array"
+        }
+      },
+      "required": [
+        "type",
+        "body",
+        "vary",
+        "achieve"
+      ],
+      "title": "Target",
+      "type": "object"
+    },
+    "Thruster": {
+      "additionalProperties": false,
+      "description": "Chemical thruster, constant thrust and Isp, fed by one tank.",
+      "properties": {
+        "name": {
+          "maxLength": 64,
+          "title": "Name",
+          "type": "string"
+        },
+        "tank": {
+          "description": "Name of a tank of the same spacecraft.",
+          "maxLength": 64,
+          "title": "Tank",
+          "type": "string"
+        },
+        "thrust_n": {
+          "default": 440.0,
+          "exclusiveMinimum": 0,
+          "title": "Thrust N",
+          "type": "number"
+        },
+        "isp_s": {
+          "default": 320.0,
+          "exclusiveMinimum": 0,
+          "title": "Isp S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "tank"
+      ],
+      "title": "Thruster",
+      "type": "object"
+    },
+    "TleState": {
+      "additionalProperties": false,
+      "description": "Two-line element set. Kept as given (traceability); the SGP4 state at\nthe TLE epoch is computed by resolve_state() and the TLE epoch is used.",
+      "properties": {
+        "type": {
+          "const": "tle",
+          "title": "Type",
+          "type": "string"
+        },
+        "line1": {
+          "title": "Line1",
+          "type": "string"
+        },
+        "line2": {
+          "title": "Line2",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "line1",
+        "line2"
+      ],
+      "title": "TleState",
+      "type": "object"
+    },
+    "Vary": {
+      "additionalProperties": false,
+      "description": "One delta-v component of a burn of the target body, as a control.",
+      "properties": {
+        "burn": {
+          "description": "Name of an impulsive burn in this target's body.",
+          "maxLength": 64,
+          "title": "Burn",
+          "type": "string"
+        },
+        "component": {
+          "default": 1,
+          "description": "Element1/2/3 of the burn frame (VNB: velocity/normal/binormal).",
+          "enum": [
+            1,
+            2,
+            3
+          ],
+          "title": "Component",
+          "type": "integer"
+        },
+        "initial_km_s": {
+          "default": 0.1,
+          "title": "Initial Km S",
+          "type": "number"
+        },
+        "perturbation_km_s": {
+          "default": 1e-05,
+          "exclusiveMinimum": 0,
+          "title": "Perturbation Km S",
+          "type": "number"
+        },
+        "max_step_km_s": {
+          "default": 0.5,
+          "exclusiveMinimum": 0,
+          "title": "Max Step Km S",
+          "type": "number"
+        },
+        "lower_km_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lower Km S"
+        },
+        "upper_km_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Upper Km S"
+        }
+      },
+      "required": [
+        "burn"
+      ],
+      "title": "Vary",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "spec_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Spec Version",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "description": {
+      "default": "",
+      "title": "Description",
+      "type": "string"
+    },
+    "epoch": {
+      "default": "01 Jan 2026 00:00:00.000",
+      "description": "Default initial epoch (UTC) of the spacecraft.",
+      "title": "Epoch",
+      "type": "string"
+    },
+    "spacecraft": {
+      "items": {
+        "$ref": "#/$defs/Spacecraft"
+      },
+      "minItems": 1,
+      "title": "Spacecraft",
+      "type": "array"
+    },
+    "force_models": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ForceModel"
+      },
+      "title": "Force Models",
+      "type": "array"
+    },
+    "propagators": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Propagator"
+      },
+      "title": "Propagators",
+      "type": "array"
+    },
+    "sequence": {
+      "default": [],
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "finite_burn": "#/$defs/FiniteBurn",
+            "impulsive_burn": "#/$defs/ImpulsiveBurn",
+            "propagate": "#/$defs/Propagate",
+            "target": "#/$defs/Target"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/Propagate"
+          },
+          {
+            "$ref": "#/$defs/ImpulsiveBurn"
+          },
+          {
+            "$ref": "#/$defs/FiniteBurn"
+          },
+          {
+            "$ref": "#/$defs/Target"
+          }
+        ]
+      },
+      "title": "Sequence",
+      "type": "array"
+    },
+    "outputs": {
+      "default": [],
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "ephemeris": "#/$defs/Ephemeris",
+            "report": "#/$defs/Report"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/Report"
+          },
+          {
+            "$ref": "#/$defs/Ephemeris"
+          }
+        ]
+      },
+      "title": "Outputs",
+      "type": "array"
+    }
+  },
+  "required": [
+    "name",
+    "spacecraft"
+  ],
+  "title": "Mission",
+  "type": "object"
+}

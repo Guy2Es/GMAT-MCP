@@ -1,0 +1,198 @@
+# tests/test_spec.py
+"""Mission Spec v1: validation, round trips, warnings, fuel budget, schema."""
+import copy
+import glob
+import json
+import math
+import os
+
+import pytest
+from pydantic import ValidationError
+
+from core.astro import tle_state_teme
+from core.spec import check, dump_mission, fuel_plan, load_mission, spec_hash
+from core.spec.schema import SCHEMA_PATH, render_schema
+
+EXAMPLES = sorted(glob.glob(os.path.join(os.path.dirname(SCHEMA_PATH), "examples", "*.json")))
+
+TLE_ISS = (
+    "1 25544U 98067A   26001.50000000  .00016717  00000-0  10270-3 0  9005",
+    "2 25544  51.6400 208.9163 0006317  69.9862  25.2906 15.49560000400000",
+)
+
+BASE = {
+    "name": "Base",
+    "spacecraft": [{
+        "name": "Sat1",
+        "state": {"type": "keplerian", "sma_km": 7000, "ecc": 0.001, "inc_deg": 28.5},
+        "tanks": [{"name": "Tank1", "fuel_mass_kg": 10}],
+        "thrusters": [{"name": "Thr1", "tank": "Tank1"}],
+    }],
+    "force_models": [{"name": "FM"}],
+    "propagators": [{"name": "Prop", "force_model": "FM"}],
+    "sequence": [
+        {"type": "propagate", "propagator": "Prop", "spacecraft": ["Sat1"],
+         "stop": {"type": "duration", "seconds": 600}},
+    ],
+}
+
+
+def mission(**patch):
+    data = copy.deepcopy(BASE)
+    data.update(patch)
+    return data
+
+
+def sat(**patch):
+    data = copy.deepcopy(BASE["spacecraft"][0])
+    data.update(patch)
+    return data
+
+
+def rejected(data, match):
+    with pytest.raises(ValidationError, match=match):
+        load_mission(data)
+
+
+# --- Examples and round trips -----------------------------------------------------
+
+def test_examples_exist():
+    assert len(EXAMPLES) >= 4
+
+
+@pytest.mark.parametrize("path", EXAMPLES, ids=os.path.basename)
+def test_example_round_trips(path):
+    with open(path, encoding="utf-8") as f:
+        m = load_mission(f.read())
+    again = load_mission(dump_mission(m))
+    assert again == m
+    assert spec_hash(again) == spec_hash(m)
+
+
+def test_hash_changes_with_a_value():
+    a = load_mission(mission())
+    b = load_mission(mission(spacecraft=[sat(dry_mass_kg=851)]))
+    assert spec_hash(a) != spec_hash(b)
+    assert spec_hash(a) == spec_hash(load_mission(mission()))
+
+
+def test_unnamed_commands_get_stable_names():
+    seq = BASE["sequence"] + [
+        {"type": "impulsive_burn", "spacecraft": "Sat1", "delta_v_km_s": [0.1, 0, 0]},
+        {"type": "impulsive_burn", "name": "Burn1", "spacecraft": "Sat1",
+         "delta_v_km_s": [0.1, 0, 0]},
+        {"type": "finite_burn", "spacecraft": "Sat1", "thruster": "Thr1",
+         "propagator": "Prop", "duration_s": 10},
+    ]
+    m = load_mission(mission(sequence=seq))
+    assert [getattr(c, "name", None) for c in m.sequence] == [None, "Burn2", "Burn1",
+                                                              "FiniteBurn1"]
+
+
+def test_epoch_is_canonicalized_and_inherited():
+    m = load_mission(mission(epoch="15 Mar 2026 06:30:00"))
+    assert m.epoch == "15 Mar 2026 06:30:00.000"
+    assert m.spacecraft[0].resolve_state(m.epoch)["epoch"] == m.epoch
+
+
+def test_unsupported_version():
+    with pytest.raises(ValueError, match="spec_version"):
+        load_mission(mission(spec_version="2"))
+
+
+# --- One rejection per rule -------------------------------------------------------
+
+@pytest.mark.parametrize("data, match", [
+    (mission(spacecraft=[sat(drymass_kg=100)]), "Extra inputs"),
+    (mission(spacecraft=[sat(name="Sat 1")]), "Invalid name"),
+    (mission(spacecraft=[sat(name="Earth")]), "reserved"),
+    (mission(force_models=[{"name": "Sat1"}],
+             propagators=[{"name": "Prop", "force_model": "Sat1"}]), "already used"),
+    (mission(propagators=[{"name": "Prop", "force_model": "FM_X"}]), "unknown force model"),
+    (mission(sequence=[{"type": "propagate", "propagator": "Prop", "spacecraft": ["Sat9"],
+                        "stop": {"type": "duration", "seconds": 1}}]), "unknown spacecraft"),
+    (mission(force_models=[{"name": "FM", "gravity": {"degree": 4, "order": 5}}]),
+     "cannot exceed"),
+    (mission(force_models=[{"name": "FM", "gravity": {"degree": 100, "file": "JGM3"}}]),
+     "exceeds the maximum"),
+    (mission(spacecraft=[sat(state={"type": "keplerian", "sma_km": 7000, "ecc": 1.0,
+                                    "inc_deg": 0})]), "parabola"),
+    (mission(spacecraft=[sat(state={"type": "keplerian", "sma_km": 7000, "ecc": 1.5,
+                                    "inc_deg": 0})]), "sma_km < 0"),
+    (mission(spacecraft=[sat(state={"type": "keplerian", "sma_km": 7000, "ecc": 0,
+                                    "inc_deg": 181})]), "less than or equal to 180"),
+    (mission(epoch="2026-01-01T00:00:00"), "Invalid epoch"),
+    (mission(epoch="31 Feb 2026 00:00:00.000"), "no such UTC date"),
+    (mission(spacecraft=[sat(state={"type": "keplerian", "sma_km": math.nan, "ecc": 0,
+                                    "inc_deg": 0})]), "finite number"),
+    (mission(spacecraft=[sat(state={"type": "tle", "line1": "1 garbage",
+                                    "line2": "2 garbage"})]), "TLE"),
+    (mission(spacecraft=[sat(epoch="01 Jan 2026 00:00:00.000",
+                             state={"type": "tle", "line1": TLE_ISS[0],
+                                    "line2": TLE_ISS[1]})]), "own epoch"),
+    (mission(spacecraft=[sat(thrusters=[{"name": "Thr1", "tank": "NoTank"}])]),
+     "unknown tank"),
+    (mission(sequence=[{"type": "target",
+                        "body": [{"type": "impulsive_burn", "name": "B1",
+                                  "spacecraft": "Sat1", "delta_v_km_s": [0, 0, 0]}],
+                        "vary": [{"burn": "B2"}],
+                        "achieve": [{"spacecraft": "Sat1", "quantity": "sma_km",
+                                     "value": 8000}]}]), "not a named impulsive burn"),
+    (mission(outputs=[{"type": "report", "name": "R", "spacecraft": "Sat1",
+                       "file": "../escape.txt"}]), "Invalid file name"),
+    (mission(sequence=[{"type": "finite_burn", "spacecraft": "Sat1", "thruster": "Thr9",
+                        "propagator": "Prop", "duration_s": 10}]), "unknown thruster"),
+    (mission(sequence=[{"type": "teleport", "spacecraft": "Sat1"}]), "teleport"),
+])
+def test_rejections(data, match):
+    rejected(data, match)
+
+
+def test_third_body_aliases_are_normalized():
+    m = load_mission(mission(force_models=[{"name": "FM", "third_bodies": ["Moon", "SUN"]}]))
+    assert m.force_models[0].third_bodies == ["Luna", "Sun"]
+
+
+def test_error_message_lists_known_names():
+    with pytest.raises(ValidationError) as exc:
+        load_mission(mission(propagators=[{"name": "Prop", "force_model": "FM_X"}]))
+    assert "propagators[0].force_model" in str(exc.value) and "['FM']" in str(exc.value)
+
+
+# --- Warnings and fuel budget -----------------------------------------------------
+
+def test_fuel_plan_truncates_the_burn_that_empties_the_tank():
+    burn = {"type": "finite_burn", "spacecraft": "Sat1", "thruster": "Thr1",
+            "propagator": "Prop", "duration_s": 10}
+    m = load_mission(mission(sequence=[burn, dict(burn, duration_s=2000), burn]))
+    plan = fuel_plan(m)
+    mdot = 440 / (320 * 9.80665)
+    assert plan[0]["effective_s"] == 10
+    assert plan[1]["effective_s"] == pytest.approx(10 / mdot - 10)
+    assert plan[2]["effective_s"] == 0 and plan[2]["fuel_left_kg"] == 0
+    warnings = check(m)
+    assert len(warnings) == 2 and "runs dry" in warnings[0] and "already empty" in warnings[1]
+
+
+def test_low_periapsis_warning():
+    low = sat(state={"type": "keplerian", "sma_km": 6400, "ecc": 0.01, "inc_deg": 0})
+    assert "below the surface" in check(load_mission(mission(spacecraft=[low])))[0]
+    assert check(load_mission(mission())) == []
+
+
+# --- TLE and schema -------------------------------------------------------------
+
+def test_tle_state_resolves_to_teme_at_tle_epoch():
+    m = load_mission(mission(spacecraft=[sat(state={"type": "tle", "line1": TLE_ISS[0],
+                                                    "line2": TLE_ISS[1]})]))
+    st = m.spacecraft[0].resolve_state(m.epoch)
+    ref = tle_state_teme(*TLE_ISS)
+    assert st["frame"] == "TEME" and st["epoch"] == "01 Jan 2026 12:00:00.000"
+    assert st["position_km"] == ref["position_km"]
+    assert 6700 < math.hypot(*st["position_km"]) < 6800
+
+
+def test_schema_file_is_up_to_date():
+    with open(SCHEMA_PATH, encoding="utf-8") as f:
+        assert f.read() == render_schema(), "run: python -m core.spec.schema"
+    assert json.loads(render_schema())["title"] == "Mission"

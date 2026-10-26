@@ -1,0 +1,191 @@
+# core/spec/sequence.py
+"""Mission sequence: the commands GMAT runs, in order."""
+import math
+from typing import Annotated, Literal, Optional, Union
+
+from pydantic import Field, model_validator
+
+from .common import BaseSpec, Name, Vec3
+
+
+# --- Stopping conditions --------------------------------------------------------
+
+class StopDuration(BaseSpec):
+    type: Literal["duration"]
+    seconds: float = Field(gt=0)
+
+
+class StopElapsedDays(BaseSpec):
+    type: Literal["elapsed_days"]
+    days: float = Field(gt=0)
+
+
+class StopApsis(BaseSpec):
+    """Stops at the next apoapsis or periapsis."""
+    type: Literal["apsis"]
+    apsis: Literal["apoapsis", "periapsis"]
+    spacecraft: Optional[Name] = Field(
+        None, description="Whose apsis; defaults to the first propagated spacecraft.")
+
+
+class StopAltitude(BaseSpec):
+    """Stops when the altitude above the Earth ellipsoid crosses a value."""
+    type: Literal["altitude"]
+    altitude_km: float
+    spacecraft: Optional[Name] = Field(
+        None, description="Whose altitude; defaults to the first propagated spacecraft.")
+
+
+StopCondition = Annotated[Union[StopDuration, StopElapsedDays, StopApsis, StopAltitude],
+                          Field(discriminator="type")]
+
+
+# --- Commands -------------------------------------------------------------------
+
+class Propagate(BaseSpec):
+    type: Literal["propagate"]
+    propagator: Name
+    spacecraft: list[Name] = Field(min_length=1)
+    stop: StopCondition
+    max_days: float = Field(
+        30.0, gt=0, description="Safety bound for event stops (apsis, altitude) that "
+                                "may never happen; ignored for duration stops.")
+
+    @model_validator(mode="after")
+    def _stop_target(self):
+        who = getattr(self.stop, "spacecraft", None)
+        if who is not None and who not in self.spacecraft:
+            raise ValueError(f"stop.spacecraft '{who}' is not propagated by this command "
+                             f"({self.spacecraft}).")
+        if len(set(self.spacecraft)) != len(self.spacecraft):
+            raise ValueError(f"Duplicate spacecraft in {self.spacecraft}.")
+        return self
+
+
+class ImpulsiveBurn(BaseSpec):
+    type: Literal["impulsive_burn"]
+    name: Optional[Name] = Field(None, description="Defaults to Burn<n>; required "
+                                                   "when a target varies this burn.")
+    spacecraft: Name
+    frame: Literal["VNB", "LVLH", "MJ2000Eq", "Inertial"] = Field(
+        "VNB", description="VNB, LVLH and MJ2000Eq axes are Earth-centered local "
+                           "frames; Inertial is EarthMJ2000Eq.")
+    delta_v_km_s: Vec3
+
+
+FINITE_BURN_DIRECTIONS = {
+    "prograde": (1.0, 0.0, 0.0),
+    "retrograde": (-1.0, 0.0, 0.0),
+    "normal": (0.0, 1.0, 0.0),
+    "antinormal": (0.0, -1.0, 0.0),
+}
+
+
+class FiniteBurn(BaseSpec):
+    """
+    Continuous thrust for duration_s, propagated with the given propagator.
+    The burn stops early when the tank runs dry (see checks.fuel_plan).
+    """
+    type: Literal["finite_burn"]
+    name: Optional[Name] = Field(None, description="Defaults to FiniteBurn<n>.")
+    spacecraft: Name
+    thruster: Name
+    propagator: Name
+    duration_s: float = Field(gt=0)
+    direction: Union[Literal["prograde", "retrograde", "normal", "antinormal"], Vec3] = Field(
+        "prograde", description="A named VNB direction, or a VNB vector.")
+
+    @model_validator(mode="after")
+    def _direction(self):
+        if not isinstance(self.direction, str) and math.hypot(*self.direction) == 0:
+            raise ValueError("direction vector cannot be zero.")
+        return self
+
+    @property
+    def direction_vnb(self) -> tuple:
+        if isinstance(self.direction, str):
+            return FINITE_BURN_DIRECTIONS[self.direction]
+        norm = math.hypot(*self.direction)
+        return tuple(c / norm for c in self.direction)
+
+
+# --- Targeting ------------------------------------------------------------------
+
+TargetQuantity = Literal[
+    "apoapsis_radius_km", "periapsis_radius_km",
+    "apoapsis_altitude_km", "periapsis_altitude_km",
+    "sma_km", "ecc", "period_sec", "inc_deg",
+]
+
+# Used when an Achieve gives no tolerance, in the unit of the quantity.
+DEFAULT_TOLERANCES = {
+    "apoapsis_radius_km": 1e-3, "periapsis_radius_km": 1e-3,
+    "apoapsis_altitude_km": 1e-3, "periapsis_altitude_km": 1e-3,
+    "sma_km": 1e-3, "ecc": 1e-7, "period_sec": 1e-2, "inc_deg": 1e-5,
+}
+
+
+class Vary(BaseSpec):
+    """One delta-v component of a burn of the target body, as a control."""
+    burn: Name = Field(description="Name of an impulsive burn in this target's body.")
+    component: Literal[1, 2, 3] = Field(1, description="Element1/2/3 of the burn frame "
+                                                       "(VNB: velocity/normal/binormal).")
+    initial_km_s: float = 0.1
+    perturbation_km_s: float = Field(1e-5, gt=0)
+    max_step_km_s: float = Field(0.5, gt=0)
+    lower_km_s: Optional[float] = None
+    upper_km_s: Optional[float] = None
+
+    @model_validator(mode="after")
+    def _bounds(self):
+        lo = -math.inf if self.lower_km_s is None else self.lower_km_s
+        hi = math.inf if self.upper_km_s is None else self.upper_km_s
+        if not lo < hi:
+            raise ValueError("lower_km_s must be below upper_km_s.")
+        if not lo <= self.initial_km_s <= hi:
+            raise ValueError(f"initial_km_s={self.initial_km_s} is outside "
+                             f"[{self.lower_km_s}, {self.upper_km_s}].")
+        return self
+
+
+class Achieve(BaseSpec):
+    spacecraft: Name
+    quantity: TargetQuantity
+    value: float
+    tolerance: Optional[float] = Field(None, gt=0, description="Defaults per quantity.")
+
+    @property
+    def effective_tolerance(self) -> float:
+        return DEFAULT_TOLERANCES[self.quantity] if self.tolerance is None else self.tolerance
+
+
+BodyCommand = Annotated[Union[Propagate, ImpulsiveBurn], Field(discriminator="type")]
+
+
+class Target(BaseSpec):
+    """
+    Differential corrector: varies burn components until every Achieve goal
+    is met at the end of the body, then keeps the converged burns.
+    """
+    type: Literal["target"]
+    name: Optional[Name] = Field(None, description="Solver name; defaults to DC<n>.")
+    max_iterations: int = Field(60, ge=1, le=1000)
+    body: list[BodyCommand] = Field(min_length=1)
+    vary: list[Vary] = Field(min_length=1)
+    achieve: list[Achieve] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _vary_in_body(self):
+        burns = [c.name for c in self.body if c.type == "impulsive_burn" and c.name]
+        for i, v in enumerate(self.vary):
+            if v.burn not in burns:
+                raise ValueError(f"vary[{i}].burn '{v.burn}' is not a named impulsive burn "
+                                 f"of this target's body (named burns: {burns}).")
+        keys = [(v.burn, v.component) for v in self.vary]
+        if len(set(keys)) != len(keys):
+            raise ValueError("The same burn component is varied twice.")
+        return self
+
+
+Command = Annotated[Union[Propagate, ImpulsiveBurn, FiniteBurn, Target],
+                    Field(discriminator="type")]

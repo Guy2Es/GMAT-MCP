@@ -75,6 +75,10 @@ Checked against the Windows install on the same scripts: identical to ~1e-12
 (relative), about 3 s per cold `docker run`.
 
 ## Structure
+- `core/spec/` — Mission Spec v1 (Pydantic): the declarative mission description
+  the engine runs; JSON schema in `core/spec/schema.json` (regenerate with
+  `python -m core.spec.schema`), reference missions in `core/spec/examples/`
+- `core/astro/` — pure astrodynamics helpers (time, elements, TLE), no GMAT import
 - `gmat_session.py` — wrapper around the GMAT API
 - `server.py` — MCP server entry point
 - `tools/` — MCP tool definitions

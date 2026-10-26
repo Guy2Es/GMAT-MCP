@@ -8,7 +8,6 @@ import load_gmat
 from load_gmat import gmat
 import math
 import os
-import re
 
 # Project base folder (where gmat_session.py itself lives), used to resolve
 # relative export paths reliably, independently of the working directory
@@ -16,176 +15,19 @@ import re
 # guarantee a specific cwd).
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-EARTH_MU_KM3_S2 = 398600.4415  # Earth's standard gravitational parameter
-EARTH_RADIUS_KM = 6378.137  # Earth's equatorial radius
-EARTH_ROTATION_RAD_S = 7.2921158553e-5  # Earth's rotation rate (rad/s)
+# Pure helpers live in core.astro (no GMAT import there); re-exported here
+# under their historical names for tools/ and the tests.
+from core.astro import (  # noqa: F401
+    EARTH_MU_KM3_S2, EARTH_RADIUS_KM, EARTH_ROTATION_RAD_S,
+    cartesian_to_keplerian as _cartesian_to_keplerian,
+    check_identifier as _check_identifier,
+    epoch_to_jd as _epoch_to_jd,
+    gmst_rad as _gmst_rad,
+    jd_to_gregorian as _jd_to_gregorian,
+    parse_tle as _parse_tle,
+    wrap360 as _wrap360,
+)
 
-_MONTHS = {"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
-           "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12}
-
-
-def _epoch_to_jd(epoch: str) -> float:
-    """
-    Converts a GMAT UTCGregorian epoch ('01 Jan 2026 00:00:00.000')
-    to a Julian date. Manual parsing rather than strptime('%b') so as not
-    to depend on the process locale (GMAT months always in English).
-    """
-    day_s, month_s, year_s, time_s = epoch.strip().split()
-    day, month, year = int(day_s), _MONTHS[month_s], int(year_s)
-    hh, mm, ss = time_s.split(":")
-    day_frac = (int(hh) + int(mm) / 60 + float(ss) / 3600) / 24
-
-    # Standard Gregorian -> JD algorithm (Meeus)
-    if month <= 2:
-        year -= 1
-        month += 12
-    a = year // 100
-    b = 2 - a + a // 4
-    jd0 = int(365.25 * (year + 4716)) + int(30.6001 * (month + 1)) + day + b - 1524.5
-    return jd0 + day_frac
-
-
-def _jd_to_gregorian(jd: float) -> str:
-    """
-    Converts a Julian date to a GMAT UTCGregorian string
-    ('01 Jan 2026 00:00:00.000'). Inverse of _epoch_to_jd (Meeus algorithm).
-    """
-    jd += 0.5
-    z = int(jd)
-    # Round to the millisecond BEFORE splitting into h/m/s, otherwise
-    # 59.9999 s is printed as "60.000" -- an epoch GMAT rejects.
-    ms = round((jd - z) * 86400000.0)
-    if ms >= 86400000:
-        z += 1
-        ms -= 86400000
-    if z < 2299161:
-        a = z
-    else:
-        alpha = int((z - 1867216.25) / 36524.25)
-        a = z + 1 + alpha - alpha // 4
-    b = a + 1524
-    c = int((b - 122.1) / 365.25)
-    d = int(365.25 * c)
-    e = int((b - d) / 30.6001)
-    day = b - d - int(30.6001 * e)
-    month = e - 1 if e < 14 else e - 13
-    year = c - 4716 if month > 2 else c - 4715
-
-    hh, rem = divmod(ms, 3600000)
-    mm, rem = divmod(rem, 60000)
-    ss = rem / 1000.0
-    month_name = [k for k, v in _MONTHS.items() if v == month][0]
-    return f"{day:02d} {month_name} {year} {hh:02d}:{mm:02d}:{ss:06.3f}"
-
-
-def _gmst_rad(jd_ut1: float) -> float:
-    """
-    Greenwich mean sidereal time (IAU 1982 formula, cf. Vallado).
-    UTC is treated as UT1 (difference < 0.9 s, negligible here).
-    """
-    t = (jd_ut1 - 2451545.0) / 36525.0
-    gmst_sec = (67310.54841
-                + (876600.0 * 3600 + 8640184.812866) * t
-                + 0.093104 * t**2
-                - 6.2e-6 * t**3)
-    return math.radians((gmst_sec % 86400.0) / 240.0)
-
-
-def _cartesian_to_keplerian(state, mu=EARTH_MU_KM3_S2):
-    """
-    Converts a cartesian state [rx, ry, rz, vx, vy, vz] (km, km/s)
-    to Keplerian orbital elements. Standard two-body formulas.
-    """
-    rx, ry, rz, vx, vy, vz = state
-    r_vec = (rx, ry, rz)
-    v_vec = (vx, vy, vz)
-
-    r = math.sqrt(rx**2 + ry**2 + rz**2)
-    v = math.sqrt(vx**2 + vy**2 + vz**2)
-
-    # Angular momentum
-    hx = ry * vz - rz * vy
-    hy = rz * vx - rx * vz
-    hz = rx * vy - ry * vx
-    h = math.sqrt(hx**2 + hy**2 + hz**2)
-
-    # Line of nodes
-    nx, ny, nz = -hy, hx, 0.0
-    n = math.sqrt(nx**2 + ny**2)
-
-    # Eccentricity vector
-    rv_dot = rx * vx + ry * vy + rz * vz
-    ex = (1 / mu) * ((v**2 - mu / r) * rx - rv_dot * vx)
-    ey = (1 / mu) * ((v**2 - mu / r) * ry - rv_dot * vy)
-    ez = (1 / mu) * ((v**2 - mu / r) * rz - rv_dot * vz)
-    ecc = math.sqrt(ex**2 + ey**2 + ez**2)
-
-    # Semi-major axis (via specific energy). For an escape orbit
-    # (ecc >= 1, energy >= 0) the sma is negative (hyperbola) or infinite
-    # (parabola): we leave it as-is rather than returning a misleading
-    # positive value, and we classify the orbit type for the caller.
-    energy = v**2 / 2 - mu / r
-    if abs(energy) < 1e-12:
-        sma = float("inf")  # parabola: semi-major axis undefined
-        orbit_type = "parabolic"
-    else:
-        sma = -mu / (2 * energy)
-        orbit_type = "hyperbolic" if ecc >= 1.0 else "elliptical"
-
-    # Inclination
-    inc = math.degrees(math.acos(max(-1.0, min(1.0, hz / h))))
-
-    # RAAN
-    if n > 1e-10:
-        raan = math.degrees(math.acos(max(-1.0, min(1.0, nx / n))))
-        if ny < 0:
-            raan = 360 - raan
-    else:
-        raan = 0.0  # equatorial orbit, RAAN undefined
-
-    # Argument of periapsis
-    if n > 1e-10 and ecc > 1e-10:
-        aop = math.degrees(math.acos(max(-1.0, min(1.0, (nx * ex + ny * ey) / (n * ecc)))))
-        if ez < 0:
-            aop = 360 - aop
-    else:
-        aop = 0.0
-
-    # True anomaly
-    if ecc > 1e-10:
-        ta = math.degrees(math.acos(max(-1.0, min(1.0, (ex * rx + ey * ry + ez * rz) / (ecc * r)))))
-        if rv_dot < 0:
-            ta = 360 - ta
-    else:
-        ta = 0.0  # circular orbit, true anomaly classically undefined
-
-    return {
-        "sma_km": sma,
-        "ecc": ecc,
-        "inc_deg": inc,
-        "raan_deg": _wrap360(raan),
-        "aop_deg": _wrap360(aop),
-        "ta_deg": _wrap360(ta),
-        "orbit_type": orbit_type,
-    }
-
-
-def _check_identifier(name: str) -> None:
-    """
-    GMAT object names end up verbatim in the exported .script and .py files:
-    they must be valid identifiers there (no spaces, dashes...).
-    """
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name or ""):
-        raise ValueError(
-            f"Invalid name '{name}': use letters, digits and underscores only, "
-            f"starting with a letter (e.g. 'Sat_1')."
-        )
-
-
-def _wrap360(angle_deg: float) -> float:
-    """Wraps to [0, 360), so that numerical noise (360 - 1e-14) reads as 0."""
-    angle_deg %= 360.0
-    return 0.0 if angle_deg > 360.0 - 1e-9 else angle_deg
 
 class GmatSession:
     """
@@ -410,29 +252,7 @@ class GmatSession:
         creating anything in GMAT. The semi-major axis is derived from the
         mean motion.
         """
-        from sgp4.api import Satrec
-        sat = Satrec.twoline2rv(line1.strip(), line2.strip())
-
-        n_rad_min = sat.no_kozai      # mean motion (rad/min)
-        n_rad_s = n_rad_min / 60.0
-        sma_km = (EARTH_MU_KM3_S2 / n_rad_s**2) ** (1.0 / 3.0)
-        period_sec = 2 * math.pi / n_rad_s
-
-        jd_epoch = sat.jdsatepoch + sat.jdsatepochF
-        return {
-            "norad_id": sat.satnum,
-            "epoch_utc": _jd_to_gregorian(jd_epoch),
-            "epoch_jd": jd_epoch,
-            "inc_deg": math.degrees(sat.inclo),
-            "raan_deg": math.degrees(sat.nodeo),
-            "ecc": sat.ecco,
-            "aop_deg": math.degrees(sat.argpo),
-            "mean_anomaly_deg": math.degrees(sat.mo),
-            "mean_motion_rev_day": n_rad_min * 1440.0 / (2 * math.pi),
-            "sma_km": sma_km,
-            "period_sec": period_sec,
-            "bstar": sat.bstar,
-        }
+        return _parse_tle(line1, line2)
 
     def _ensure_teme_frames(self):
         """Builds (once) the TEME/MJ2000Eq frames and the converter."""

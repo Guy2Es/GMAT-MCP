@@ -1,0 +1,9 @@
+# core/astro/__init__.py
+"""Pure astrodynamics helpers: no GMAT import, safe anywhere (API, UI, tests)."""
+from .constants import (
+    EARTH_MU_KM3_S2, EARTH_RADIUS_KM, EARTH_ROTATION_RAD_S, STANDARD_GRAVITY_M_S2,
+)
+from .elements import cartesian_to_keplerian, wrap360
+from .names import check_identifier
+from .timescales import epoch_to_jd, gmst_rad, jd_to_gregorian
+from .tle import parse_tle, tle_state_teme

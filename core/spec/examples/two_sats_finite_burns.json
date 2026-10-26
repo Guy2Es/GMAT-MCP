@@ -1,0 +1,35 @@
+{
+  "spec_version": "1",
+  "name": "Two sats, targeting and finite burns",
+  "description": "Scenario of test_exported_script_replays_identically_in_gmat: the second Sat2 burn empties its tank.",
+  "spacecraft": [
+    {"name": "Sat1", "state": {"type": "keplerian", "sma_km": 7000, "ecc": 0.001, "inc_deg": 28.5},
+     "tanks": [{"name": "Tank_Sat1", "fuel_mass_kg": 100}],
+     "thrusters": [{"name": "Thruster_Sat1", "tank": "Tank_Sat1", "thrust_n": 440, "isp_s": 320}]},
+    {"name": "Sat2", "state": {"type": "keplerian", "sma_km": 8000, "ecc": 0.0, "inc_deg": 50},
+     "tanks": [{"name": "Tank_Sat2", "fuel_mass_kg": 10}],
+     "thrusters": [{"name": "Thruster_Sat2", "tank": "Tank_Sat2", "thrust_n": 440, "isp_s": 320}]}
+  ],
+  "force_models": [
+    {"name": "FM_PointMass"},
+    {"name": "FM_J4", "gravity": {"degree": 4}}
+  ],
+  "propagators": [
+    {"name": "Prop_Sat1", "force_model": "FM_PointMass"},
+    {"name": "Prop_Sat2", "force_model": "FM_J4"}
+  ],
+  "sequence": [
+    {"type": "propagate", "propagator": "Prop_Sat1", "spacecraft": ["Sat1"], "stop": {"type": "duration", "seconds": 600}},
+    {"type": "propagate", "propagator": "Prop_Sat2", "spacecraft": ["Sat2"], "stop": {"type": "duration", "seconds": 600}},
+    {"type": "target", "body": [
+       {"type": "impulsive_burn", "name": "Raise", "spacecraft": "Sat1", "delta_v_km_s": [0, 0, 0]}],
+     "vary": [{"burn": "Raise", "component": 1, "initial_km_s": 0.1}],
+     "achieve": [{"spacecraft": "Sat1", "quantity": "apoapsis_radius_km", "value": 9000}]},
+    {"type": "finite_burn", "spacecraft": "Sat1", "thruster": "Thruster_Sat1", "propagator": "Prop_Sat1", "duration_s": 60},
+    {"type": "propagate", "propagator": "Prop_Sat1", "spacecraft": ["Sat1"], "stop": {"type": "duration", "seconds": 600}},
+    {"type": "finite_burn", "spacecraft": "Sat1", "thruster": "Thruster_Sat1", "propagator": "Prop_Sat1", "duration_s": 60, "direction": "normal"},
+    {"type": "propagate", "propagator": "Prop_Sat1", "spacecraft": ["Sat1"], "stop": {"type": "duration", "seconds": 600}},
+    {"type": "finite_burn", "spacecraft": "Sat2", "thruster": "Thruster_Sat2", "propagator": "Prop_Sat2", "duration_s": 2000},
+    {"type": "propagate", "propagator": "Prop_Sat2", "spacecraft": ["Sat2"], "stop": {"type": "duration", "seconds": 600}}
+  ]
+}

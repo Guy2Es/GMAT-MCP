@@ -1,0 +1,26 @@
+{
+  "spec_version": "1",
+  "name": "LEO full force model",
+  "description": "Sun-synchronous LEO with degree-20 harmonics, Moon/Sun, drag and SRP, next to a drag-only twin (from test_exported_full_force_model_replays_in_gmat).",
+  "spacecraft": [
+    {"name": "Low", "state": {"type": "keplerian", "sma_km": 6778, "ecc": 0.001, "inc_deg": 97.5}},
+    {"name": "Low2", "state": {"type": "keplerian", "sma_km": 6778, "ecc": 0.001, "inc_deg": 97.5}}
+  ],
+  "force_models": [
+    {"name": "FM_Full", "gravity": {"degree": 20, "file": "JGM3"}, "third_bodies": ["Luna", "Sun"],
+     "drag": {"model": "MSISE90"}, "srp": true},
+    {"name": "FM_Drag", "drag": {"model": "JacchiaRoberts"}}
+  ],
+  "propagators": [
+    {"name": "Prop_Full", "force_model": "FM_Full"},
+    {"name": "Prop_Drag", "force_model": "FM_Drag"}
+  ],
+  "sequence": [
+    {"type": "propagate", "propagator": "Prop_Full", "spacecraft": ["Low"], "stop": {"type": "duration", "seconds": 21600}},
+    {"type": "propagate", "propagator": "Prop_Drag", "spacecraft": ["Low2"], "stop": {"type": "duration", "seconds": 21600}}
+  ],
+  "outputs": [
+    {"type": "ephemeris", "name": "Low_OEM", "spacecraft": "Low", "step_s": 60},
+    {"type": "report", "name": "Low2_Report", "spacecraft": "Low2", "fields": ["elapsed_s", "sma_km", "altitude_km"]}
+  ]
+}

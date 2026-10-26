@@ -1,6 +1,7 @@
 # Python dependencies for the gmat-mcp server (excluding the GMAT gmatpy binding,
 # which is provided by the GMAT installation). Install in the gmat-mcp-env virtual environment.
 mcp<2
+pydantic>=2.7
 matplotlib
 plotly
 numpy

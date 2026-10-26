@@ -1,0 +1,26 @@
+{
+  "spec_version": "1",
+  "name": "Hohmann LEO to GEO by targeting",
+  "description": "Transfer burn targeted on a 42164 km apoapsis, coast to apoapsis, circularization targeted on the GEO semi-major axis.",
+  "spacecraft": [
+    {"name": "GeoSat", "state": {"type": "keplerian", "sma_km": 6778.137, "ecc": 0.0, "inc_deg": 0.0}}
+  ],
+  "force_models": [{"name": "FM_Earth"}],
+  "propagators": [{"name": "Prop", "force_model": "FM_Earth"}],
+  "sequence": [
+    {"type": "target", "name": "DC_Transfer", "body": [
+       {"type": "impulsive_burn", "name": "TOI", "spacecraft": "GeoSat", "delta_v_km_s": [0, 0, 0]}],
+     "vary": [{"burn": "TOI", "initial_km_s": 2.0, "upper_km_s": 3.0, "lower_km_s": 0.0}],
+     "achieve": [{"spacecraft": "GeoSat", "quantity": "apoapsis_radius_km", "value": 42164}]},
+    {"type": "propagate", "propagator": "Prop", "spacecraft": ["GeoSat"], "stop": {"type": "apsis", "apsis": "apoapsis"}},
+    {"type": "target", "name": "DC_Circularize", "body": [
+       {"type": "impulsive_burn", "name": "GOI", "spacecraft": "GeoSat", "delta_v_km_s": [0, 0, 0]}],
+     "vary": [{"burn": "GOI", "initial_km_s": 1.0, "upper_km_s": 2.5, "lower_km_s": 0.0}],
+     "achieve": [{"spacecraft": "GeoSat", "quantity": "sma_km", "value": 42164}]},
+    {"type": "propagate", "propagator": "Prop", "spacecraft": ["GeoSat"], "stop": {"type": "elapsed_days", "days": 1}}
+  ],
+  "outputs": [
+    {"type": "report", "name": "Transfer", "spacecraft": "GeoSat", "fields": ["epoch_utc", "elapsed_s", "sma_km", "ecc", "altitude_km"]},
+    {"type": "ephemeris", "name": "GeoSat_OEM", "spacecraft": "GeoSat", "step_s": 300}
+  ]
+}
