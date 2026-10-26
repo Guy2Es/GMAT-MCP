@@ -3,7 +3,7 @@
 import math
 
 from .constants import EARTH_MU_KM3_S2
-from .timescales import jd_to_gregorian
+from .timescales import epoch_to_jd, jd_to_gregorian
 
 
 def _satrec(line1: str, line2: str):
@@ -48,14 +48,19 @@ def tle_state_teme(line1: str, line2: str) -> dict:
     """
     SGP4 state at the TLE epoch, in the TEME frame (km, km/s). The frame
     change to EarthMJ2000Eq is left to GMAT, which knows TEME exactly.
+
+    The epoch is given to the millisecond: the state is computed at that
+    rounded epoch, so that the two match (the exact TLE epoch would put the
+    state up to ~4 m off in LEO).
     """
     sat = _satrec(line1, line2)
     jd, fr = sat.jdsatepoch, sat.jdsatepochF
-    err, r, v = sat.sgp4(jd, fr)
+    epoch = jd_to_gregorian(jd + fr)
+    err, r, v = sat.sgp4(jd, fr + (epoch_to_jd(epoch) - (jd + fr)))
     if err != 0:
         raise ValueError(f"SGP4 propagation failed (code {err}) at the TLE epoch.")
     return {
-        "epoch": jd_to_gregorian(jd + fr),
+        "epoch": epoch,
         "position_km": list(r),
         "velocity_km_s": list(v),
         "norad_id": sat.satnum,

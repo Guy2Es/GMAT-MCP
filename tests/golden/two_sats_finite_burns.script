@@ -1,0 +1,178 @@
+% GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
+% Mission: Two sats, targeting and finite burns
+% spec_version: 1, compiler: 1
+% spec_hash: 69dce82e2affcfb35a480e3ab180987dc28b8f027a063498eecc4f66913008c8
+
+Create Spacecraft Sat1;
+Sat1.DateFormat = UTCGregorian;
+Sat1.Epoch = '01 Jan 2026 00:00:00.000';
+Sat1.CoordinateSystem = EarthMJ2000Eq;
+Sat1.DisplayStateType = Keplerian;
+Sat1.SMA = 7000.0;
+Sat1.ECC = 0.001;
+Sat1.INC = 28.5;
+Sat1.RAAN = 0.0;
+Sat1.AOP = 0.0;
+Sat1.TA = 0.0;
+Sat1.DryMass = 850.0;
+Sat1.Cd = 2.2;
+Sat1.DragArea = 15.0;
+Sat1.Cr = 1.8;
+Sat1.SRPArea = 1.0;
+
+Create ChemicalTank Tank_Sat1;
+Tank_Sat1.FuelMass = 100.0;
+Tank_Sat1.AllowNegativeFuelMass = true;
+Create ChemicalThruster GMCP_Thruster_Sat1_1;
+GMCP_Thruster_Sat1_1.C1 = 440.0;
+GMCP_Thruster_Sat1_1.K1 = 320.0;
+GMCP_Thruster_Sat1_1.DecrementMass = true;
+GMCP_Thruster_Sat1_1.Tank = {Tank_Sat1};
+GMCP_Thruster_Sat1_1.CoordinateSystem = Local;
+GMCP_Thruster_Sat1_1.Origin = Earth;
+GMCP_Thruster_Sat1_1.Axes = VNB;
+GMCP_Thruster_Sat1_1.ThrustDirection1 = 1.0;
+GMCP_Thruster_Sat1_1.ThrustDirection2 = 0.0;
+GMCP_Thruster_Sat1_1.ThrustDirection3 = 0.0;
+Create ChemicalThruster GMCP_Thruster_Sat1_2;
+GMCP_Thruster_Sat1_2.C1 = 440.0;
+GMCP_Thruster_Sat1_2.K1 = 320.0;
+GMCP_Thruster_Sat1_2.DecrementMass = true;
+GMCP_Thruster_Sat1_2.Tank = {Tank_Sat1};
+GMCP_Thruster_Sat1_2.CoordinateSystem = Local;
+GMCP_Thruster_Sat1_2.Origin = Earth;
+GMCP_Thruster_Sat1_2.Axes = VNB;
+GMCP_Thruster_Sat1_2.ThrustDirection1 = 0.0;
+GMCP_Thruster_Sat1_2.ThrustDirection2 = 1.0;
+GMCP_Thruster_Sat1_2.ThrustDirection3 = 0.0;
+Sat1.Tanks = {Tank_Sat1};
+Sat1.Thrusters = {GMCP_Thruster_Sat1_1, GMCP_Thruster_Sat1_2};
+
+Create Spacecraft Sat2;
+Sat2.DateFormat = UTCGregorian;
+Sat2.Epoch = '01 Jan 2026 00:00:00.000';
+Sat2.CoordinateSystem = EarthMJ2000Eq;
+Sat2.DisplayStateType = Keplerian;
+Sat2.SMA = 8000.0;
+Sat2.ECC = 0.0;
+Sat2.INC = 50.0;
+Sat2.RAAN = 0.0;
+Sat2.AOP = 0.0;
+Sat2.TA = 0.0;
+Sat2.DryMass = 850.0;
+Sat2.Cd = 2.2;
+Sat2.DragArea = 15.0;
+Sat2.Cr = 1.8;
+Sat2.SRPArea = 1.0;
+
+Create ChemicalTank Tank_Sat2;
+Tank_Sat2.FuelMass = 10.0;
+Tank_Sat2.AllowNegativeFuelMass = true;
+Create ChemicalThruster GMCP_Thruster_Sat2_1;
+GMCP_Thruster_Sat2_1.C1 = 440.0;
+GMCP_Thruster_Sat2_1.K1 = 320.0;
+GMCP_Thruster_Sat2_1.DecrementMass = true;
+GMCP_Thruster_Sat2_1.Tank = {Tank_Sat2};
+GMCP_Thruster_Sat2_1.CoordinateSystem = Local;
+GMCP_Thruster_Sat2_1.Origin = Earth;
+GMCP_Thruster_Sat2_1.Axes = VNB;
+GMCP_Thruster_Sat2_1.ThrustDirection1 = 1.0;
+GMCP_Thruster_Sat2_1.ThrustDirection2 = 0.0;
+GMCP_Thruster_Sat2_1.ThrustDirection3 = 0.0;
+Sat2.Tanks = {Tank_Sat2};
+Sat2.Thrusters = {GMCP_Thruster_Sat2_1};
+
+Create ForceModel FM_PointMass;
+FM_PointMass.CentralBody = Earth;
+FM_PointMass.PointMasses = {Earth};
+
+Create ForceModel FM_J4;
+FM_J4.CentralBody = Earth;
+FM_J4.PrimaryBodies = {Earth};
+FM_J4.GravityField.Earth.Degree = 4;
+FM_J4.GravityField.Earth.Order = 4;
+FM_J4.GravityField.Earth.PotentialFile = 'JGM3.cof';
+
+Create Propagator Prop_Sat1;
+Prop_Sat1.FM = FM_PointMass;
+Prop_Sat1.Type = PrinceDormand78;
+Prop_Sat1.InitialStepSize = 60.0;
+Prop_Sat1.Accuracy = 1e-12;
+Prop_Sat1.MinStep = 0.0;
+Prop_Sat1.MaxStep = 2700.0;
+
+Create Propagator Prop_Sat2;
+Prop_Sat2.FM = FM_J4;
+Prop_Sat2.Type = PrinceDormand78;
+Prop_Sat2.InitialStepSize = 60.0;
+Prop_Sat2.Accuracy = 1e-12;
+Prop_Sat2.MinStep = 0.0;
+Prop_Sat2.MaxStep = 2700.0;
+
+Create ImpulsiveBurn Raise;
+Raise.CoordinateSystem = Local;
+Raise.Origin = Earth;
+Raise.Axes = VNB;
+Raise.Element1 = 0.0;
+Raise.Element2 = 0.0;
+Raise.Element3 = 0.0;
+
+Create FiniteBurn FiniteBurn1;
+FiniteBurn1.Thrusters = {GMCP_Thruster_Sat1_1};
+
+Create FiniteBurn FiniteBurn2;
+FiniteBurn2.Thrusters = {GMCP_Thruster_Sat1_2};
+
+Create FiniteBurn FiniteBurn3;
+FiniteBurn3.Thrusters = {GMCP_Thruster_Sat2_1};
+
+Create DifferentialCorrector DC1;
+DC1.MaximumIterations = 60;
+DC1.DerivativeMethod = ForwardDifference;
+
+Create ReportFile GMCP_Final;
+GMCP_Final.Filename = 'GMCP_final.txt';
+GMCP_Final.SolverIterations = None;
+GMCP_Final.Precision = 16;
+GMCP_Final.WriteHeaders = false;
+GMCP_Final.FixedWidth = false;
+GMCP_Final.Delimiter = ',';
+GMCP_Final.LeftJustify = On;
+GMCP_Final.ZeroFill = Off;
+
+Create ReportFile GMCP_Targets;
+GMCP_Targets.Filename = 'GMCP_targets.txt';
+GMCP_Targets.SolverIterations = None;
+GMCP_Targets.Precision = 16;
+GMCP_Targets.WriteHeaders = false;
+GMCP_Targets.FixedWidth = false;
+GMCP_Targets.Delimiter = ',';
+GMCP_Targets.LeftJustify = On;
+GMCP_Targets.ZeroFill = Off;
+
+BeginMissionSequence;
+
+Propagate Prop_Sat1(Sat1) {Sat1.ElapsedSecs = 600.0};
+Propagate Prop_Sat2(Sat2) {Sat2.ElapsedSecs = 600.0};
+Target DC1 {SolveMode = Solve, ExitMode = SaveAndContinue};
+   Vary DC1(Raise.Element1 = 0.1, {Perturbation = 1e-05, Lower = -1e+30, Upper = 1e+30, MaxStep = 0.5});
+   Maneuver 'Raise' Raise(Sat1);
+   Achieve DC1(Sat1.Earth.RadApo = 9000.0, {Tolerance = 0.001});
+EndTarget;
+Report GMCP_Targets Raise.Element1 Sat1.Earth.RadApo;
+BeginFiniteBurn 'FiniteBurn1' FiniteBurn1(Sat1);
+Propagate Prop_Sat1(Sat1) {Sat1.ElapsedSecs = 60.0};
+EndFiniteBurn 'FiniteBurn1' FiniteBurn1(Sat1);
+Propagate Prop_Sat1(Sat1) {Sat1.ElapsedSecs = 600.0};
+BeginFiniteBurn 'FiniteBurn2' FiniteBurn2(Sat1);
+Propagate Prop_Sat1(Sat1) {Sat1.ElapsedSecs = 60.0};
+EndFiniteBurn 'FiniteBurn2' FiniteBurn2(Sat1);
+Propagate Prop_Sat1(Sat1) {Sat1.ElapsedSecs = 600.0};
+% FiniteBurn3: tank 'Tank_Sat2' runs dry, 71.34545454545456 s instead of 2000.0 s.
+BeginFiniteBurn 'FiniteBurn3' FiniteBurn3(Sat2);
+Propagate Prop_Sat2(Sat2) {Sat2.ElapsedSecs = 71.34545454545456};
+EndFiniteBurn 'FiniteBurn3' FiniteBurn3(Sat2);
+Propagate Prop_Sat2(Sat2) {Sat2.ElapsedSecs = 600.0};
+
+Report GMCP_Final Sat1.UTCGregorian Sat1.EarthMJ2000Eq.X Sat1.EarthMJ2000Eq.Y Sat1.EarthMJ2000Eq.Z Sat1.EarthMJ2000Eq.VX Sat1.EarthMJ2000Eq.VY Sat1.EarthMJ2000Eq.VZ Sat1.Earth.SMA Sat1.Earth.ECC Sat1.EarthMJ2000Eq.INC Sat1.EarthMJ2000Eq.RAAN Sat1.EarthMJ2000Eq.AOP Sat1.Earth.TA Sat1.TotalMass Sat1.Tank_Sat1.FuelMass;
+Report GMCP_Final Sat2.UTCGregorian Sat2.EarthMJ2000Eq.X Sat2.EarthMJ2000Eq.Y Sat2.EarthMJ2000Eq.Z Sat2.EarthMJ2000Eq.VX Sat2.EarthMJ2000Eq.VY Sat2.EarthMJ2000Eq.VZ Sat2.Earth.SMA Sat2.Earth.ECC Sat2.EarthMJ2000Eq.INC Sat2.EarthMJ2000Eq.RAAN Sat2.EarthMJ2000Eq.AOP Sat2.Earth.TA Sat2.TotalMass Sat2.Tank_Sat2.FuelMass;

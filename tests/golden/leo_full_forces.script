@@ -1,0 +1,120 @@
+% GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
+% Mission: LEO full force model
+% spec_version: 1, compiler: 1
+% spec_hash: f14a8cc3ecf880e61198a36fad06d6518311b961341d4f44ead4d299827591cd
+
+Create Spacecraft Low;
+Low.DateFormat = UTCGregorian;
+Low.Epoch = '01 Jan 2026 00:00:00.000';
+Low.CoordinateSystem = EarthMJ2000Eq;
+Low.DisplayStateType = Keplerian;
+Low.SMA = 6778.0;
+Low.ECC = 0.001;
+Low.INC = 97.5;
+Low.RAAN = 0.0;
+Low.AOP = 0.0;
+Low.TA = 0.0;
+Low.DryMass = 850.0;
+Low.Cd = 2.2;
+Low.DragArea = 15.0;
+Low.Cr = 1.8;
+Low.SRPArea = 1.0;
+
+Create Spacecraft Low2;
+Low2.DateFormat = UTCGregorian;
+Low2.Epoch = '01 Jan 2026 00:00:00.000';
+Low2.CoordinateSystem = EarthMJ2000Eq;
+Low2.DisplayStateType = Keplerian;
+Low2.SMA = 6778.0;
+Low2.ECC = 0.001;
+Low2.INC = 97.5;
+Low2.RAAN = 0.0;
+Low2.AOP = 0.0;
+Low2.TA = 0.0;
+Low2.DryMass = 850.0;
+Low2.Cd = 2.2;
+Low2.DragArea = 15.0;
+Low2.Cr = 1.8;
+Low2.SRPArea = 1.0;
+
+Create ForceModel FM_Full;
+FM_Full.CentralBody = Earth;
+FM_Full.PrimaryBodies = {Earth};
+FM_Full.PointMasses = {Luna, Sun};
+FM_Full.GravityField.Earth.Degree = 20;
+FM_Full.GravityField.Earth.Order = 20;
+FM_Full.GravityField.Earth.PotentialFile = 'JGM3.cof';
+FM_Full.Drag.AtmosphereModel = MSISE90;
+FM_Full.Drag.HistoricWeatherSource = 'ConstantFluxAndGeoMag';
+FM_Full.Drag.PredictedWeatherSource = 'ConstantFluxAndGeoMag';
+FM_Full.Drag.F107 = 150.0;
+FM_Full.Drag.F107A = 150.0;
+FM_Full.Drag.MagneticIndex = 3.0;
+FM_Full.SRP = On;
+
+Create ForceModel FM_Drag;
+FM_Drag.CentralBody = Earth;
+FM_Drag.PrimaryBodies = {Earth};
+FM_Drag.GravityField.Earth.Degree = 0;
+FM_Drag.GravityField.Earth.Order = 0;
+FM_Drag.Drag.AtmosphereModel = JacchiaRoberts;
+FM_Drag.Drag.HistoricWeatherSource = 'ConstantFluxAndGeoMag';
+FM_Drag.Drag.PredictedWeatherSource = 'ConstantFluxAndGeoMag';
+FM_Drag.Drag.F107 = 150.0;
+FM_Drag.Drag.F107A = 150.0;
+FM_Drag.Drag.MagneticIndex = 3.0;
+
+Create Propagator Prop_Full;
+Prop_Full.FM = FM_Full;
+Prop_Full.Type = PrinceDormand78;
+Prop_Full.InitialStepSize = 60.0;
+Prop_Full.Accuracy = 1e-12;
+Prop_Full.MinStep = 0.0;
+Prop_Full.MaxStep = 2700.0;
+
+Create Propagator Prop_Drag;
+Prop_Drag.FM = FM_Drag;
+Prop_Drag.Type = PrinceDormand78;
+Prop_Drag.InitialStepSize = 60.0;
+Prop_Drag.Accuracy = 1e-12;
+Prop_Drag.MinStep = 0.0;
+Prop_Drag.MaxStep = 2700.0;
+
+Create EphemerisFile Low_OEM;
+Low_OEM.Spacecraft = Low;
+Low_OEM.Filename = 'Low_OEM.oem';
+Low_OEM.FileFormat = CCSDS-OEM;
+Low_OEM.EpochFormat = UTCGregorian;
+Low_OEM.CoordinateSystem = EarthMJ2000Eq;
+Low_OEM.StepSize = 60.0;
+Low_OEM.Interpolator = Lagrange;
+Low_OEM.InterpolationOrder = 7;
+
+Create ReportFile Low2_Report;
+Low2_Report.Filename = 'Low2_Report.txt';
+Low2_Report.SolverIterations = None;
+Low2_Report.Precision = 16;
+Low2_Report.WriteHeaders = true;
+Low2_Report.FixedWidth = false;
+Low2_Report.Delimiter = ',';
+Low2_Report.LeftJustify = On;
+Low2_Report.ZeroFill = Off;
+Low2_Report.Add = {Low2.ElapsedSecs, Low2.Earth.SMA, Low2.Earth.Altitude};
+
+Create ReportFile GMCP_Final;
+GMCP_Final.Filename = 'GMCP_final.txt';
+GMCP_Final.SolverIterations = None;
+GMCP_Final.Precision = 16;
+GMCP_Final.WriteHeaders = false;
+GMCP_Final.FixedWidth = false;
+GMCP_Final.Delimiter = ',';
+GMCP_Final.LeftJustify = On;
+GMCP_Final.ZeroFill = Off;
+
+BeginMissionSequence;
+
+Propagate Prop_Full(Low) {Low.ElapsedSecs = 21600.0};
+Propagate Prop_Drag(Low2) {Low2.ElapsedSecs = 21600.0};
+
+Report GMCP_Final Low.UTCGregorian Low.EarthMJ2000Eq.X Low.EarthMJ2000Eq.Y Low.EarthMJ2000Eq.Z Low.EarthMJ2000Eq.VX Low.EarthMJ2000Eq.VY Low.EarthMJ2000Eq.VZ Low.Earth.SMA Low.Earth.ECC Low.EarthMJ2000Eq.INC Low.EarthMJ2000Eq.RAAN Low.EarthMJ2000Eq.AOP Low.Earth.TA Low.TotalMass;
+Report GMCP_Final Low2.UTCGregorian Low2.EarthMJ2000Eq.X Low2.EarthMJ2000Eq.Y Low2.EarthMJ2000Eq.Z Low2.EarthMJ2000Eq.VX Low2.EarthMJ2000Eq.VY Low2.EarthMJ2000Eq.VZ Low2.Earth.SMA Low2.Earth.ECC Low2.EarthMJ2000Eq.INC Low2.EarthMJ2000Eq.RAAN Low2.EarthMJ2000Eq.AOP Low2.Earth.TA Low2.TotalMass;

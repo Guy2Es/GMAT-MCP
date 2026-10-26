@@ -5,7 +5,7 @@ from typing import Annotated, Literal, Optional, Union
 
 from pydantic import Field, model_validator
 
-from core.astro import STANDARD_GRAVITY_M_S2, tle_state_teme
+from core.astro import GMAT_THRUSTER_G0_M_S2, tle_state_teme
 from .common import BaseSpec, Epoch, Name, Vec3
 
 
@@ -79,7 +79,8 @@ class Thruster(BaseSpec):
 
     @property
     def mass_flow_kg_s(self) -> float:
-        return self.thrust_n / (self.isp_s * STANDARD_GRAVITY_M_S2)
+        """thrust / (Isp * g0), with the g0 GMAT burns propellant with."""
+        return self.thrust_n / (self.isp_s * GMAT_THRUSTER_G0_M_S2)
 
 
 class Spacecraft(BaseSpec):

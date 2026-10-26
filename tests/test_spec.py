@@ -106,6 +106,9 @@ def test_unsupported_version():
     (mission(spacecraft=[sat(drymass_kg=100)]), "Extra inputs"),
     (mission(spacecraft=[sat(name="Sat 1")]), "Invalid name"),
     (mission(spacecraft=[sat(name="Earth")]), "reserved"),
+    (mission(spacecraft=[sat(name="gmcp_Sat")]), "prefix 'GMCP_' is reserved"),
+    (mission(outputs=[{"type": "report", "name": "R", "spacecraft": "Sat1",
+                       "file": "GMCP_final.txt"}]), "prefix 'GMCP_' is reserved"),
     (mission(force_models=[{"name": "Sat1"}],
              propagators=[{"name": "Prop", "force_model": "Sat1"}]), "already used"),
     (mission(propagators=[{"name": "Prop", "force_model": "FM_X"}]), "unknown force model"),
@@ -166,7 +169,7 @@ def test_fuel_plan_truncates_the_burn_that_empties_the_tank():
             "propagator": "Prop", "duration_s": 10}
     m = load_mission(mission(sequence=[burn, dict(burn, duration_s=2000), burn]))
     plan = fuel_plan(m)
-    mdot = 440 / (320 * 9.80665)
+    mdot = 440 / (320 * 9.81)
     assert plan[0]["effective_s"] == 10
     assert plan[1]["effective_s"] == pytest.approx(10 / mdot - 10)
     assert plan[2]["effective_s"] == 0 and plan[2]["fuel_left_kg"] == 0
@@ -190,6 +193,21 @@ def test_tle_state_resolves_to_teme_at_tle_epoch():
     assert st["frame"] == "TEME" and st["epoch"] == "01 Jan 2026 12:00:00.000"
     assert st["position_km"] == ref["position_km"]
     assert 6700 < math.hypot(*st["position_km"]) < 6800
+
+
+def test_tle_state_is_computed_at_the_rounded_epoch():
+    # 26001.12345678 is 0.2 ms off a whole millisecond (1.6 m in LEO): the
+    # state must match the epoch written in the script, not the TLE epoch.
+    from sgp4.api import Satrec
+    from core.astro import epoch_to_jd
+    line1 = TLE_ISS[0].replace("26001.50000000", "26001.12345678")
+    st = tle_state_teme(line1, TLE_ISS[1])
+    sat = Satrec.twoline2rv(line1, TLE_ISS[1])
+    jd = epoch_to_jd(st["epoch"])
+    _, r, _ = sat.sgp4(int(jd), jd - int(jd))
+    _, r_exact, _ = sat.sgp4(sat.jdsatepoch, sat.jdsatepochF)
+    assert st["epoch"] == "01 Jan 2026 02:57:46.666"
+    assert math.dist(st["position_km"], r) < 5e-4 < 1e-3 < math.dist(r_exact, r)
 
 
 def test_schema_file_is_up_to_date():

@@ -1,0 +1,73 @@
+% GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
+% Mission: ISS from TLE
+% spec_version: 1, compiler: 1
+% spec_hash: 2a99f20edff3bf501eb5e0229ef076abfcb83abe3bc48164a9886e300c7f4366
+
+Create CoordinateSystem GMCP_TEME;
+GMCP_TEME.Origin = Earth;
+GMCP_TEME.Axes = TEME;
+
+Create Spacecraft ISS;
+ISS.DateFormat = UTCGregorian;
+ISS.Epoch = '01 Jan 2026 12:00:00.000';
+ISS.CoordinateSystem = GMCP_TEME;
+ISS.DisplayStateType = Cartesian;
+ISS.X = 2578.514429758653;
+ISS.Y = -3367.6981970156944;
+ISS.Z = 5296.114519403524;
+ISS.VX = 6.470973577600726;
+ISS.VY = 4.0758469029841295;
+ISS.VZ = -0.554796922358696;
+ISS.DryMass = 420000.0;
+ISS.Cd = 2.2;
+ISS.DragArea = 1600.0;
+ISS.Cr = 1.8;
+ISS.SRPArea = 1.0;
+
+Create ForceModel FM_LEO;
+FM_LEO.CentralBody = Earth;
+FM_LEO.PrimaryBodies = {Earth};
+FM_LEO.GravityField.Earth.Degree = 4;
+FM_LEO.GravityField.Earth.Order = 4;
+FM_LEO.GravityField.Earth.PotentialFile = 'JGM3.cof';
+FM_LEO.Drag.AtmosphereModel = MSISE90;
+FM_LEO.Drag.HistoricWeatherSource = 'ConstantFluxAndGeoMag';
+FM_LEO.Drag.PredictedWeatherSource = 'ConstantFluxAndGeoMag';
+FM_LEO.Drag.F107 = 150.0;
+FM_LEO.Drag.F107A = 150.0;
+FM_LEO.Drag.MagneticIndex = 3.0;
+
+Create Propagator Prop_LEO;
+Prop_LEO.FM = FM_LEO;
+Prop_LEO.Type = PrinceDormand78;
+Prop_LEO.InitialStepSize = 60.0;
+Prop_LEO.Accuracy = 1e-12;
+Prop_LEO.MinStep = 0.0;
+Prop_LEO.MaxStep = 2700.0;
+
+Create ReportFile ISS_Report;
+ISS_Report.Filename = 'ISS_Report.txt';
+ISS_Report.SolverIterations = None;
+ISS_Report.Precision = 16;
+ISS_Report.WriteHeaders = true;
+ISS_Report.FixedWidth = false;
+ISS_Report.Delimiter = ',';
+ISS_Report.LeftJustify = On;
+ISS_Report.ZeroFill = Off;
+ISS_Report.Add = {ISS.UTCGregorian, ISS.Earth.Altitude, ISS.Earth.SMA};
+
+Create ReportFile GMCP_Final;
+GMCP_Final.Filename = 'GMCP_final.txt';
+GMCP_Final.SolverIterations = None;
+GMCP_Final.Precision = 16;
+GMCP_Final.WriteHeaders = false;
+GMCP_Final.FixedWidth = false;
+GMCP_Final.Delimiter = ',';
+GMCP_Final.LeftJustify = On;
+GMCP_Final.ZeroFill = Off;
+
+BeginMissionSequence;
+
+Propagate Prop_LEO(ISS) {ISS.ElapsedDays = 1.0};
+
+Report GMCP_Final ISS.UTCGregorian ISS.EarthMJ2000Eq.X ISS.EarthMJ2000Eq.Y ISS.EarthMJ2000Eq.Z ISS.EarthMJ2000Eq.VX ISS.EarthMJ2000Eq.VY ISS.EarthMJ2000Eq.VZ ISS.Earth.SMA ISS.Earth.ECC ISS.EarthMJ2000Eq.INC ISS.EarthMJ2000Eq.RAAN ISS.EarthMJ2000Eq.AOP ISS.Earth.TA ISS.TotalMass;

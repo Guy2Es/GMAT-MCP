@@ -76,3 +76,38 @@ def gmat_run(tmp_path):
         line = [l for l in proc.stdout.splitlines() if l.startswith("RESULT:")][-1]
         return json.loads(line[len("RESULT:"):])
     return run
+
+
+_RUN_SCRIPT = """
+import json, os
+from load_gmat import gmat
+gmat.UseLogFile(os.path.abspath("GmatLog.txt"))
+loaded = bool(gmat.LoadScript(os.path.abspath("mission.script")))
+ran = bool(gmat.RunScript()) if loaded else False
+print("RESULT:" + json.dumps({"loaded": loaded, "ran": ran}))
+"""
+
+
+@pytest.fixture
+def gmat_script(tmp_path):
+    """
+    gmat_script(text) runs a .script in a fresh process, in tmp_path (pass
+    tmp_path as the compiler's output_dir). Returns {"loaded", "ran",
+    "files": {name: text}} with every file the run wrote, GmatLog.txt included.
+    """
+    def run(script: str) -> dict:
+        (tmp_path / "mission.script").write_text(script, encoding="utf-8")
+        env = dict(os.environ, PYTHONPATH=PROJECT_DIR)
+        proc = subprocess.run(
+            [sys.executable, "-c", _RUN_SCRIPT], cwd=tmp_path, env=env,
+            capture_output=True, text=True, timeout=600,
+        )
+        assert proc.returncode == 0, (
+            f"GMAT run crashed (exit {proc.returncode}):\n{proc.stderr[-2000:]}"
+        )
+        line = [l for l in proc.stdout.splitlines() if l.startswith("RESULT:")][-1]
+        result = json.loads(line[len("RESULT:"):])
+        result["files"] = {p.name: p.read_text(encoding="utf-8", errors="replace")
+                           for p in tmp_path.iterdir() if p.name != "mission.script"}
+        return result
+    return run

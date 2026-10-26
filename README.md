@@ -79,6 +79,9 @@ Checked against the Windows install on the same scripts: identical to ~1e-12
   the engine runs; JSON schema in `core/spec/schema.json` (regenerate with
   `python -m core.spec.schema`), reference missions in `core/spec/examples/`
 - `core/astro/` — pure astrodynamics helpers (time, elements, TLE), no GMAT import
+- `core/compiler/` — Mission Spec → GMAT `.script` (pure, deterministic): `python -m core.compiler
+  spec.json -o mission.script`; reference scripts in `tests/golden/` (regenerate with
+  `python -m core.compiler --update-golden`)
 - `gmat_session.py` — wrapper around the GMAT API
 - `server.py` — MCP server entry point
 - `tools/` — MCP tool definitions

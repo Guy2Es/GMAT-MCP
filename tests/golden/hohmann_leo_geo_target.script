@@ -1,0 +1,119 @@
+% GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
+% Mission: Hohmann LEO to GEO by targeting
+% spec_version: 1, compiler: 1
+% spec_hash: e029b7a5d66a1f7a983bed6bcd9e0a1cd2fd02ba6c0cbda8b76394d26a53b4c4
+
+Create Spacecraft GeoSat;
+GeoSat.DateFormat = UTCGregorian;
+GeoSat.Epoch = '01 Jan 2026 00:00:00.000';
+GeoSat.CoordinateSystem = EarthMJ2000Eq;
+GeoSat.DisplayStateType = Keplerian;
+GeoSat.SMA = 6778.137;
+GeoSat.ECC = 0.0;
+GeoSat.INC = 0.0;
+GeoSat.RAAN = 0.0;
+GeoSat.AOP = 0.0;
+GeoSat.TA = 0.0;
+GeoSat.DryMass = 850.0;
+GeoSat.Cd = 2.2;
+GeoSat.DragArea = 15.0;
+GeoSat.Cr = 1.8;
+GeoSat.SRPArea = 1.0;
+
+Create ForceModel FM_Earth;
+FM_Earth.CentralBody = Earth;
+FM_Earth.PointMasses = {Earth};
+
+Create Propagator Prop;
+Prop.FM = FM_Earth;
+Prop.Type = PrinceDormand78;
+Prop.InitialStepSize = 60.0;
+Prop.Accuracy = 1e-12;
+Prop.MinStep = 0.0;
+Prop.MaxStep = 2700.0;
+
+Create ImpulsiveBurn TOI;
+TOI.CoordinateSystem = Local;
+TOI.Origin = Earth;
+TOI.Axes = VNB;
+TOI.Element1 = 0.0;
+TOI.Element2 = 0.0;
+TOI.Element3 = 0.0;
+
+Create ImpulsiveBurn GOI;
+GOI.CoordinateSystem = Local;
+GOI.Origin = Earth;
+GOI.Axes = VNB;
+GOI.Element1 = 0.0;
+GOI.Element2 = 0.0;
+GOI.Element3 = 0.0;
+
+Create DifferentialCorrector DC_Transfer;
+DC_Transfer.MaximumIterations = 60;
+DC_Transfer.DerivativeMethod = ForwardDifference;
+
+Create DifferentialCorrector DC_Circularize;
+DC_Circularize.MaximumIterations = 60;
+DC_Circularize.DerivativeMethod = ForwardDifference;
+
+Create ReportFile Transfer;
+Transfer.Filename = 'Transfer.txt';
+Transfer.SolverIterations = None;
+Transfer.Precision = 16;
+Transfer.WriteHeaders = true;
+Transfer.FixedWidth = false;
+Transfer.Delimiter = ',';
+Transfer.LeftJustify = On;
+Transfer.ZeroFill = Off;
+Transfer.Add = {GeoSat.UTCGregorian, GeoSat.ElapsedSecs, GeoSat.Earth.SMA, GeoSat.Earth.ECC, GeoSat.Earth.Altitude};
+
+Create EphemerisFile GeoSat_OEM;
+GeoSat_OEM.Spacecraft = GeoSat;
+GeoSat_OEM.Filename = 'GeoSat_OEM.oem';
+GeoSat_OEM.FileFormat = CCSDS-OEM;
+GeoSat_OEM.EpochFormat = UTCGregorian;
+GeoSat_OEM.CoordinateSystem = EarthMJ2000Eq;
+GeoSat_OEM.StepSize = 300.0;
+GeoSat_OEM.Interpolator = Lagrange;
+GeoSat_OEM.InterpolationOrder = 7;
+
+Create ReportFile GMCP_Final;
+GMCP_Final.Filename = 'GMCP_final.txt';
+GMCP_Final.SolverIterations = None;
+GMCP_Final.Precision = 16;
+GMCP_Final.WriteHeaders = false;
+GMCP_Final.FixedWidth = false;
+GMCP_Final.Delimiter = ',';
+GMCP_Final.LeftJustify = On;
+GMCP_Final.ZeroFill = Off;
+
+Create ReportFile GMCP_Targets;
+GMCP_Targets.Filename = 'GMCP_targets.txt';
+GMCP_Targets.SolverIterations = None;
+GMCP_Targets.Precision = 16;
+GMCP_Targets.WriteHeaders = false;
+GMCP_Targets.FixedWidth = false;
+GMCP_Targets.Delimiter = ',';
+GMCP_Targets.LeftJustify = On;
+GMCP_Targets.ZeroFill = Off;
+
+BeginMissionSequence;
+
+Toggle GeoSat_OEM Off;
+Target DC_Transfer {SolveMode = Solve, ExitMode = SaveAndContinue};
+   Vary DC_Transfer(TOI.Element1 = 2.0, {Perturbation = 1e-05, Lower = 0.0, Upper = 3.0, MaxStep = 0.5});
+   Maneuver 'TOI' TOI(GeoSat);
+   Achieve DC_Transfer(GeoSat.Earth.RadApo = 42164.0, {Tolerance = 0.001});
+EndTarget;
+Report GMCP_Targets TOI.Element1 GeoSat.Earth.RadApo;
+Toggle GeoSat_OEM On;
+Propagate Prop(GeoSat) {GeoSat.Apoapsis, GeoSat.ElapsedDays = 30.0};
+Target DC_Circularize {SolveMode = Solve, ExitMode = SaveAndContinue};
+   Vary DC_Circularize(GOI.Element1 = 1.0, {Perturbation = 1e-05, Lower = 0.0, Upper = 2.5, MaxStep = 0.5});
+   Maneuver 'GOI' GOI(GeoSat);
+   Achieve DC_Circularize(GeoSat.Earth.SMA = 42164.0, {Tolerance = 0.001});
+EndTarget;
+Report GMCP_Targets GOI.Element1 GeoSat.Earth.SMA;
+Propagate Prop(GeoSat) {GeoSat.ElapsedDays = 1.0};
+
+Report GMCP_Final GeoSat.UTCGregorian GeoSat.EarthMJ2000Eq.X GeoSat.EarthMJ2000Eq.Y GeoSat.EarthMJ2000Eq.Z GeoSat.EarthMJ2000Eq.VX GeoSat.EarthMJ2000Eq.VY GeoSat.EarthMJ2000Eq.VZ GeoSat.Earth.SMA GeoSat.Earth.ECC GeoSat.EarthMJ2000Eq.INC GeoSat.EarthMJ2000Eq.RAAN GeoSat.EarthMJ2000Eq.AOP GeoSat.Earth.TA GeoSat.TotalMass;

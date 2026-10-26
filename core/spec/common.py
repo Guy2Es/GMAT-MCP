@@ -31,11 +31,17 @@ RESERVED_NAMES = frozenset(name.casefold() for name in (
     "While", "EndWhile", "For", "EndFor", "Global", "Stop",
 ))
 
+# Prefix of the objects and files the compiler adds on its own.
+RESERVED_PREFIX = "GMCP_"
+
 
 def _check_name(name: str) -> str:
     check_identifier(name)
     if name.casefold() in RESERVED_NAMES:
         raise ValueError(f"'{name}' is reserved by GMAT, pick another name (e.g. '{name}_1').")
+    if name.casefold().startswith(RESERVED_PREFIX.casefold()):
+        raise ValueError(f"'{name}': the prefix '{RESERVED_PREFIX}' is reserved for the "
+                         f"objects the compiler adds.")
     return name
 
 
@@ -75,6 +81,9 @@ def _check_file(name: str) -> str:
             f"Invalid file name '{name}': a bare name such as 'report.txt' "
             f"(letters, digits, '_', '-', '.'; no folders)."
         )
+    if name.casefold().startswith(RESERVED_PREFIX.casefold()):
+        raise ValueError(f"Invalid file name '{name}': the prefix '{RESERVED_PREFIX}' is "
+                         f"reserved for the files the compiler adds.")
     return name
 
 
