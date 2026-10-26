@@ -63,6 +63,17 @@ Tests marked `gmat` need a working GMAT install; each runs in its own
 process (the GMAT engine is global and a crash would take the whole run down).
 
 
+## Linux worker (Docker)
+`docker/worker/` builds a headless GMAT R2026a image (Ubuntu 24.04, Python 3.12,
+~720 MB: GUI libraries, MATLAB/OpenFrames plugins, docs and samples are left
+out). It runs a `.script` from a mounted job folder and prints the final state:
+```
+docker build -t gmat-worker docker/worker
+docker run --rm -v <job_dir>:/job gmat-worker mission.script Sat1 Sat2
+```
+Checked against the Windows install on the same scripts: identical to ~1e-12
+(relative), about 3 s per cold `docker run`.
+
 ## Structure
 - `gmat_session.py` — wrapper around the GMAT API
 - `server.py` — MCP server entry point

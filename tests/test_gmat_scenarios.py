@@ -135,3 +135,31 @@ def test_exported_script_replays_identically_in_gmat(gmat_run):
     for sat in ("Sat1", "Sat2"):
         # Finite burns are discretized on the MCP side: ~0.1 % budget on SMA.
         assert res["replay"][sat] == pytest.approx(res["mcp"][sat], rel=1e-3)
+
+
+def test_exported_full_force_model_replays_in_gmat(gmat_run):
+    # Harmonics + drag need Earth as a primary body: the script used to be
+    # rejected as soon as a third body was listed, and drag without harmonics
+    # was refused by the API itself.
+    res = gmat_run("""
+        import os
+        s.create_spacecraft("Low", 6778, 0.001, 97.5)
+        s.create_propagator("Low", gravity_degree=20, third_bodies=["Luna", "Sun"],
+                            enable_drag=True, enable_srp=True)
+        s.create_spacecraft("Low2", 6778, 0.001, 97.5)
+        s.create_propagator("Low2", enable_drag=True, atmosphere_model="JacchiaRoberts")
+        mcp = {"Low": s.propagate("Prop_Low", 21600)["sma_km"],
+               "Low2": s.propagate("Prop_Low2", 21600)["sma_km"]}
+        path = os.path.abspath("full.script")
+        s.export_script(path)
+        gmat.Clear()
+        loaded = bool(gmat.LoadScript(path))
+        ran = bool(gmat.RunScript()) if loaded else False
+        replay = {sat: float(gmat.GetRuntimeObject(sat).GetField("SMA"))
+                  for sat in mcp} if ran else {}
+        result = {"loaded": loaded, "ran": ran, "mcp": mcp, "replay": replay}
+    """)
+    assert res["loaded"] and res["ran"]
+    for sat, sma in res["mcp"].items():
+        assert sma < 6778                      # drag does lower the orbit
+        assert res["replay"][sat] == pytest.approx(sma, abs=1e-3)

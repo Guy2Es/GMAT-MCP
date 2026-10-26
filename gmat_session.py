@@ -604,13 +604,14 @@ class GmatSession:
         fm.SetField("CentralBody", "Earth")
 
         # Earth gravity: spherical harmonics if a degree is requested,
-        # otherwise point-mass (historical behavior).
-        if gravity_degree > 0:
+        # otherwise point-mass (historical behavior). Drag needs Earth as a
+        # primary body, i.e. a GravityField: degree 0 is the point mass.
+        if gravity_degree > 0 or enable_drag:
             cof_file, _ = self._GRAVITY_FILES[gravity_file]
             earthgrav = gmat.Construct("GravityField")
             earthgrav.SetField("BodyName", "Earth")
             earthgrav.SetField("Degree", gravity_degree)
-            earthgrav.SetField("Order", gravity_order)
+            earthgrav.SetField("Order", gravity_order if gravity_degree > 0 else 0)
             earthgrav.SetField("PotentialFile", cof_file)
             fm.AddForce(earthgrav)
         else:
@@ -1570,23 +1571,28 @@ class GmatSession:
             lines.append(f"{fm_name}.CentralBody = Earth;")
 
             # Gravity: harmonics or point-mass, + third-bodies.
-            point_masses = ["Earth"] + list(fc.get("third_bodies", []))
-            if fc.get("gravity_degree", 0) > 0:
-                # The Earth is modeled by the harmonic field, not as a point-mass.
-                point_masses = list(fc.get("third_bodies", []))
-                if point_masses:
-                    lines.append(f"{fm_name}.PointMasses = {{{', '.join(point_masses)}}};")
-                lines.append(f"{fm_name}.GravityField.Earth.Degree = {fc['gravity_degree']};")
-                lines.append(f"{fm_name}.GravityField.Earth.Order = {fc['gravity_order']};")
-                lines.append(
-                    f"{fm_name}.GravityField.Earth.PotentialFile = "
-                    f"'{fc['gravity_file']}';"
-                )
+            # Harmonics and drag both hang off Earth as a *primary* body: GMAT
+            # rejects them otherwise (it only went unnoticed while no third
+            # body was listed). A primary body of degree 0 is a point mass.
+            third = list(fc.get("third_bodies", []))
+            if fc.get("gravity_degree", 0) > 0 or fc.get("enable_drag"):
+                lines.append(f"{fm_name}.PrimaryBodies = {{Earth}};")
+                if third:
+                    lines.append(f"{fm_name}.PointMasses = {{{', '.join(third)}}};")
+                lines.append(f"{fm_name}.GravityField.Earth.Degree = {fc.get('gravity_degree', 0)};")
+                lines.append(f"{fm_name}.GravityField.Earth.Order = {fc.get('gravity_order') or 0};")
+                if fc.get("gravity_degree", 0) > 0:
+                    lines.append(
+                        f"{fm_name}.GravityField.Earth.PotentialFile = "
+                        f"'{fc['gravity_file']}';"
+                    )
             else:
-                lines.append(f"{fm_name}.PointMasses = {{{', '.join(point_masses)}}};")
+                lines.append(f"{fm_name}.PointMasses = {{{', '.join(['Earth'] + third)}}};")
 
             if fc.get("enable_drag"):
                 lines.append(f"{fm_name}.Drag.AtmosphereModel = {fc['atmosphere_model']};")
+                lines.append(f"{fm_name}.Drag.HistoricWeatherSource = 'ConstantFluxAndGeoMag';")
+                lines.append(f"{fm_name}.Drag.PredictedWeatherSource = 'ConstantFluxAndGeoMag';")
                 lines.append(f"{fm_name}.Drag.F107 = 150;")
                 lines.append(f"{fm_name}.Drag.F107A = 150;")
                 lines.append(f"{fm_name}.Drag.MagneticIndex = 3;")
