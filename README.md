@@ -66,13 +66,14 @@ process (the GMAT engine is global and a crash would take the whole run down).
 ## Linux worker (Docker)
 `docker/worker/` builds a headless GMAT R2026a image (Ubuntu 24.04, Python 3.12,
 ~720 MB: GUI libraries, MATLAB/OpenFrames plugins, docs and samples are left
-out). It runs a `.script` from a mounted job folder and prints the final state:
+out). Its entry point is `core/runner/worker.py`, which runs `/job/mission.script`
+from a mounted job folder. Build it from the repository root:
 ```
-docker build -t gmat-worker docker/worker
-docker run --rm -v <job_dir>:/job gmat-worker mission.script Sat1 Sat2
+docker build -t gmat-worker -f docker/worker/Dockerfile .
+python -m core.runner core/spec/examples/hohmann_leo_geo_target.json --job-dir jobs/h1 --backend docker
 ```
-Checked against the Windows install on the same scripts: identical to ~1e-12
-(relative), about 3 s per cold `docker run`.
+Checked against the Windows install on the same scripts: identical to ~1e-9
+(relative), about 3 s per cold job.
 
 ## Structure
 - `core/spec/` — Mission Spec v1 (Pydantic): the declarative mission description
@@ -82,6 +83,12 @@ Checked against the Windows install on the same scripts: identical to ~1e-12
 - `core/compiler/` — Mission Spec → GMAT `.script` (pure, deterministic): `python -m core.compiler
   spec.json -o mission.script`; reference scripts in `tests/golden/` (regenerate with
   `python -m core.compiler --update-golden`)
+- `core/runner/` — runs a compiled mission in an isolated worker process, `local` (child
+  process) or `docker` (`GMCP_BACKEND`), with a timeout and a memory limit (not enforced by
+  the local backend on Windows); status `ok`, `failed`, `timeout` or `crashed`:
+  `python -m core.runner spec.json --job-dir <new folder>`
+- `core/results/` — typed results read from a job folder through the compiler's manifest
+  (final states, targets and their convergence, reports, OEM ephemerides)
 - `gmat_session.py` — wrapper around the GMAT API
 - `server.py` — MCP server entry point
 - `tools/` — MCP tool definitions

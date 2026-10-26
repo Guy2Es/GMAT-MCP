@@ -1,8 +1,11 @@
 # syntax=docker/dockerfile:1.7
 # GMAT worker image: GMAT R2026a, headless, driven through its Python API.
 #
-#   docker build -t gmat-worker docker/worker
-#   docker run --rm -v <job_dir>:/job gmat-worker mission.script Sat1
+#   docker build -t gmat-worker -f docker/worker/Dockerfile .      (from the repository root)
+#   docker run --rm -v <job_dir>:/job gmat-worker /job
+#
+# The entry point is core/runner/worker.py: it runs /job/mission.script and
+# writes /job/result.json. core.runner drives it (backend "docker").
 
 ARG PY=312
 
@@ -45,6 +48,9 @@ ENV GMAT_INSTALL=/opt/gmat \
     LD_LIBRARY_PATH=/opt/gmat/bin \
     PYTHONUNBUFFERED=1
 
+# Unprivileged by default; the runner passes --user <host uid> on Linux hosts.
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin gmat
+USER gmat
 WORKDIR /job
-COPY run_script.py /opt/worker/run_script.py
-ENTRYPOINT ["python3", "/opt/worker/run_script.py"]
+COPY core/runner/worker.py /opt/worker/worker.py
+ENTRYPOINT ["python3", "/opt/worker/worker.py"]

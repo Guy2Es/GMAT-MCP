@@ -129,6 +129,7 @@ FiniteBurn3.Thrusters = {GMCP_Thruster_Sat2_1};
 Create DifferentialCorrector DC1;
 DC1.MaximumIterations = 60;
 DC1.DerivativeMethod = ForwardDifference;
+DC1.ReportFile = 'GMCP_DC1.data';
 
 Create ReportFile GMCP_Final;
 GMCP_Final.Filename = 'GMCP_final.txt';

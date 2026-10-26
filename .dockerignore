@@ -1,0 +1,3 @@
+# Docker build context = the repository root; the worker image needs one file.
+*
+!core/runner/worker.py

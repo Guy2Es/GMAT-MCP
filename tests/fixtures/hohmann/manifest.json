@@ -1,0 +1,87 @@
+{
+  "spec_hash": "e029b7a5d66a1f7a983bed6bcd9e0a1cd2fd02ba6c0cbda8b76394d26a53b4c4",
+  "compiler": "1",
+  "files": [
+    {
+      "kind": "report",
+      "name": "Transfer",
+      "file": "Transfer.txt",
+      "spacecraft": "GeoSat",
+      "columns": [
+        "epoch_utc",
+        "elapsed_s",
+        "sma_km",
+        "ecc",
+        "altitude_km"
+      ]
+    },
+    {
+      "kind": "ephemeris",
+      "name": "GeoSat_OEM",
+      "file": "GeoSat_OEM.oem",
+      "spacecraft": "GeoSat",
+      "format": "CCSDS-OEM"
+    },
+    {
+      "kind": "targets",
+      "file": "GMCP_targets.txt",
+      "rows": [
+        {
+          "target": "DC_Transfer",
+          "columns": [
+            "vary:TOI.1",
+            "achieve:0"
+          ],
+          "achieve": [
+            {
+              "spacecraft": "GeoSat",
+              "quantity": "apoapsis_radius_km",
+              "value": 42164.0,
+              "tolerance": 0.001
+            }
+          ]
+        },
+        {
+          "target": "DC_Circularize",
+          "columns": [
+            "vary:GOI.1",
+            "achieve:0"
+          ],
+          "achieve": [
+            {
+              "spacecraft": "GeoSat",
+              "quantity": "sma_km",
+              "value": 42164.0,
+              "tolerance": 0.001
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "final",
+      "file": "GMCP_final.txt",
+      "rows": [
+        {
+          "spacecraft": "GeoSat",
+          "columns": [
+            "epoch_utc",
+            "x_km",
+            "y_km",
+            "z_km",
+            "vx_km_s",
+            "vy_km_s",
+            "vz_km_s",
+            "sma_km",
+            "ecc",
+            "inc_deg",
+            "raan_deg",
+            "aop_deg",
+            "ta_deg",
+            "total_mass_kg"
+          ]
+        }
+      ]
+    }
+  ]
+}

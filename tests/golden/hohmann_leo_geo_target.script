@@ -51,10 +51,12 @@ GOI.Element3 = 0.0;
 Create DifferentialCorrector DC_Transfer;
 DC_Transfer.MaximumIterations = 60;
 DC_Transfer.DerivativeMethod = ForwardDifference;
+DC_Transfer.ReportFile = 'GMCP_DC_Transfer.data';
 
 Create DifferentialCorrector DC_Circularize;
 DC_Circularize.MaximumIterations = 60;
 DC_Circularize.DerivativeMethod = ForwardDifference;
+DC_Circularize.ReportFile = 'GMCP_DC_Circularize.data';
 
 Create ReportFile Transfer;
 Transfer.Filename = 'Transfer.txt';

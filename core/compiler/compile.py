@@ -220,7 +220,9 @@ class _Compiler:
         for t in self.targets:
             self.add(f"Create DifferentialCorrector {t.name};",
                      f"{t.name}.MaximumIterations = {t.max_iterations};",
-                     f"{t.name}.DerivativeMethod = ForwardDifference;", "")
+                     f"{t.name}.DerivativeMethod = ForwardDifference;",
+                     # Its progress file goes to GMAT's output folder otherwise.
+                     f"{t.name}.ReportFile = '{self.path(f'{RESERVED_PREFIX}{t.name}.data')}';", "")
             for i, goal in enumerate(t.achieve):
                 if goal.quantity in ALTITUDE_GOALS:
                     var = f"{RESERVED_PREFIX}{t.name}_Goal{i + 1}"

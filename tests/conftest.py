@@ -24,6 +24,9 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "gmat: scenario driving the GMAT engine (slow, one process each)"
     )
+    config.addinivalue_line(
+        "markers", "docker: runs the worker image (skipped without docker or the image)"
+    )
 
 
 class _ToolCollector:
@@ -49,12 +52,15 @@ def tools():
 
 
 @pytest.fixture
-def gmat_run(tmp_path):
+def gmat_run(tmp_path_factory):
     """
     gmat_run(body) executes `body` with `s` (the session), `gs` (the
-    gmat_session module), `gmat` and `math` in scope, in tmp_path as cwd.
+    gmat_session module), `gmat` and `math` in scope, in a folder of its own
+    (tmp_path stays empty for gmat_script) as cwd.
     The body must assign a JSON-serializable `result`, which is returned.
     """
+    cwd = tmp_path_factory.mktemp("session")
+
     def run(body: str) -> dict:
         script = (
             "import json, math\n"
@@ -66,7 +72,7 @@ def gmat_run(tmp_path):
         )
         env = dict(os.environ, PYTHONPATH=PROJECT_DIR)
         proc = subprocess.run(
-            [sys.executable, "-c", script], cwd=tmp_path, env=env,
+            [sys.executable, "-c", script], cwd=cwd, env=env,
             capture_output=True, text=True, timeout=600,
         )
         assert proc.returncode == 0, (
@@ -78,35 +84,20 @@ def gmat_run(tmp_path):
     return run
 
 
-_RUN_SCRIPT = """
-import json, os
-from load_gmat import gmat
-gmat.UseLogFile(os.path.abspath("GmatLog.txt"))
-loaded = bool(gmat.LoadScript(os.path.abspath("mission.script")))
-ran = bool(gmat.RunScript()) if loaded else False
-print("RESULT:" + json.dumps({"loaded": loaded, "ran": ran}))
-"""
-
-
 @pytest.fixture
 def gmat_script(tmp_path):
     """
-    gmat_script(text) runs a .script in a fresh process, in tmp_path (pass
+    gmat_script(text) runs a .script with the local runner, in tmp_path (pass
     tmp_path as the compiler's output_dir). Returns {"loaded", "ran",
     "files": {name: text}} with every file the run wrote, GmatLog.txt included.
     """
+    from core.runner import JobStatus, run_script
+
     def run(script: str) -> dict:
-        (tmp_path / "mission.script").write_text(script, encoding="utf-8")
-        env = dict(os.environ, PYTHONPATH=PROJECT_DIR)
-        proc = subprocess.run(
-            [sys.executable, "-c", _RUN_SCRIPT], cwd=tmp_path, env=env,
-            capture_output=True, text=True, timeout=600,
-        )
-        assert proc.returncode == 0, (
-            f"GMAT run crashed (exit {proc.returncode}):\n{proc.stderr[-2000:]}"
-        )
-        line = [l for l in proc.stdout.splitlines() if l.startswith("RESULT:")][-1]
-        result = json.loads(line[len("RESULT:"):])
+        res = run_script(script, tmp_path, backend="local")
+        assert res.status in (JobStatus.OK, JobStatus.FAILED), (
+            f"GMAT run {res.status.value} ({res.reason}):\n{res.log_tail}")
+        result = {"loaded": res.worker["loaded"], "ran": res.worker["ran"]}
         result["files"] = {p.name: p.read_text(encoding="utf-8", errors="replace")
                            for p in tmp_path.iterdir() if p.name != "mission.script"}
         return result
