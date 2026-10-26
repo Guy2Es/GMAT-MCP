@@ -57,25 +57,22 @@ def register_propagation_tools(mcp):
             cr: SRP reflectivity coefficient (~1.8).
             srp_area_m2: Area exposed to SRP in m².
         """
-        try:
-            return session.create_propagator(
-                spacecraft_name,
-                step_size_sec=step_size_sec,
-                gravity_degree=gravity_degree,
-                gravity_order=gravity_order,
-                gravity_file=gravity_file,
-                third_bodies=third_bodies,
-                enable_drag=enable_drag,
-                atmosphere_model=atmosphere_model,
-                enable_srp=enable_srp,
-                dry_mass_kg=dry_mass_kg,
-                cd=cd,
-                drag_area_m2=drag_area_m2,
-                cr=cr,
-                srp_area_m2=srp_area_m2,
-            )
-        except Exception as e:
-            return {"error": str(e)}
+        return session.create_propagator(
+            spacecraft_name,
+            step_size_sec=step_size_sec,
+            gravity_degree=gravity_degree,
+            gravity_order=gravity_order,
+            gravity_file=gravity_file,
+            third_bodies=third_bodies,
+            enable_drag=enable_drag,
+            atmosphere_model=atmosphere_model,
+            enable_srp=enable_srp,
+            dry_mass_kg=dry_mass_kg,
+            cd=cd,
+            drag_area_m2=drag_area_m2,
+            cr=cr,
+            srp_area_m2=srp_area_m2,
+        )
 
     @mcp.tool()
     def propagate(propagator_name: str, duration_sec: float) -> dict:
@@ -87,7 +84,4 @@ def register_propagation_tools(mcp):
             propagator_name: Name of the propagator (created via create_propagator).
             duration_sec: Propagation duration in seconds.
         """
-        try:
-            return session.propagate(propagator_name, duration_sec)
-        except Exception as e:
-            return {"error": str(e)}
+        return session.propagate(propagator_name, duration_sec)

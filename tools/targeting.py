@@ -37,15 +37,13 @@ def register_targeting_tools(mcp):
             goal_value: Target value (km, dimensionless, or seconds).
             control: Delta-v control axis — "prograde" (default, raises the
                 apoapsis), "normal" or "binormal" (VNB frame).
-            initial_guess_km_s: First delta-v trial (km/s).
+            initial_guess_km_s: First delta-v trial (km/s). The opposite sign
+                is also searched automatically (e.g. to lower an apoapsis).
             tolerance: Tolerance on the residual (same unit as goal_value).
             max_iterations: Maximum number of iterations (default 60).
         """
-        try:
-            return session.target_maneuver(
-                propagator_name, goal_type, goal_value, control=control,
-                initial_guess_km_s=initial_guess_km_s, tolerance=tolerance,
-                max_iterations=max_iterations,
-            )
-        except Exception as e:
-            return {"error": str(e)}
+        return session.target_maneuver(
+            propagator_name, goal_type, goal_value, control=control,
+            initial_guess_km_s=initial_guess_km_s, tolerance=tolerance,
+            max_iterations=max_iterations,
+        )

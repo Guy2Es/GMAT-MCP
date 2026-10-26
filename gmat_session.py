@@ -8,6 +8,7 @@ import load_gmat
 from load_gmat import gmat
 import math
 import os
+import re
 
 # Project base folder (where gmat_session.py itself lives), used to resolve
 # relative export paths reliably, independently of the working directory
@@ -51,7 +52,12 @@ def _jd_to_gregorian(jd: float) -> str:
     """
     jd += 0.5
     z = int(jd)
-    f = jd - z
+    # Round to the millisecond BEFORE splitting into h/m/s, otherwise
+    # 59.9999 s is printed as "60.000" -- an epoch GMAT rejects.
+    ms = round((jd - z) * 86400000.0)
+    if ms >= 86400000:
+        z += 1
+        ms -= 86400000
     if z < 2299161:
         a = z
     else:
@@ -65,10 +71,9 @@ def _jd_to_gregorian(jd: float) -> str:
     month = e - 1 if e < 14 else e - 13
     year = c - 4716 if month > 2 else c - 4715
 
-    day_frac = f * 24.0
-    hh = int(day_frac)
-    mm = int((day_frac - hh) * 60.0)
-    ss = (((day_frac - hh) * 60.0) - mm) * 60.0
+    hh, rem = divmod(ms, 3600000)
+    mm, rem = divmod(rem, 60000)
+    ss = rem / 1000.0
     month_name = [k for k, v in _MONTHS.items() if v == month][0]
     return f"{day:02d} {month_name} {year} {hh:02d}:{mm:02d}:{ss:06.3f}"
 
@@ -158,11 +163,29 @@ def _cartesian_to_keplerian(state, mu=EARTH_MU_KM3_S2):
         "sma_km": sma,
         "ecc": ecc,
         "inc_deg": inc,
-        "raan_deg": raan,
-        "aop_deg": aop,
-        "ta_deg": ta,
+        "raan_deg": _wrap360(raan),
+        "aop_deg": _wrap360(aop),
+        "ta_deg": _wrap360(ta),
         "orbit_type": orbit_type,
     }
+
+
+def _check_identifier(name: str) -> None:
+    """
+    GMAT object names end up verbatim in the exported .script and .py files:
+    they must be valid identifiers there (no spaces, dashes...).
+    """
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name or ""):
+        raise ValueError(
+            f"Invalid name '{name}': use letters, digits and underscores only, "
+            f"starting with a letter (e.g. 'Sat_1')."
+        )
+
+
+def _wrap360(angle_deg: float) -> float:
+    """Wraps to [0, 360), so that numerical noise (360 - 1e-14) reads as 0."""
+    angle_deg %= 360.0
+    return 0.0 if angle_deg > 360.0 - 1e-9 else angle_deg
 
 class GmatSession:
     """
@@ -278,6 +301,7 @@ class GmatSession:
         or from a cartesian state [x, y, z, vx, vy, vz] (km, km/s) in the
         inertial EarthMJ2000Eq frame. The two modes are mutually exclusive.
         """
+        _check_identifier(name)
         if name in self.spacecraft:
             raise ValueError(
                 f"A spacecraft named '{name}' already exists in this session."
@@ -356,9 +380,28 @@ class GmatSession:
 
         # Necessary for GMAT to convert the input state into an internal state
         # -- without this, a re-read (GetField) returns 0.
-        gmat.Initialize()
+        self._reinitialize()
 
         return {"name": name, **creation}
+
+    def _reinitialize(self):
+        """
+        gmat.Initialize() that keeps the existing propagators usable.
+
+        A bare gmat.Initialize() invalidates every `gator` handle already
+        obtained via GetPropagator() -- the next Step()/GetState() then
+        segfaults the whole server process (found in practice as soon as a
+        second spacecraft/propagator was created). We push each propagated
+        state back to its spacecraft first (Initialize re-reads the
+        spacecraft fields, epoch included), then re-prepare every propagator
+        and fetch a fresh handle.
+        """
+        for entry in self.propagators.values():
+            entry["gator"].UpdateSpaceObject()
+        gmat.Initialize()
+        for entry in self.propagators.values():
+            entry["pdprop"].PrepareInternals()
+            entry["gator"] = entry["pdprop"].GetPropagator()
 
     @staticmethod
     def parse_tle(line1: str, line2: str) -> dict:
@@ -400,7 +443,7 @@ class GmatSession:
         self._eci_cs = gmat.Construct("CoordinateSystem", "TLE_MJ2000", "Earth", "MJ2000Eq")
         self._teme_cs.SetSolarSystem(ss)
         self._eci_cs.SetSolarSystem(ss)
-        gmat.Initialize()
+        self._reinitialize()
         self._coord_conv = gmat.CoordinateConverter()
 
     def create_spacecraft_from_tle(self, name: str, line1: str, line2: str) -> dict:
@@ -446,14 +489,21 @@ class GmatSession:
             raise ValueError(f"No spacecraft named '{name}' in this session.")
 
         sat = self.spacecraft[name]
+        # The spacecraft object is NOT updated by Step() (cf. propagate): push
+        # the propagated state back first, otherwise this returns the
+        # creation state.
+        for entry in self.propagators.values():
+            if entry["spacecraft_name"] == name:
+                entry["gator"].UpdateSpaceObject()
         return {
             "name": name,
+            "epoch": sat.GetField("Epoch"),
             "sma_km": float(sat.GetField("SMA")),
             "ecc": float(sat.GetField("ECC")),
             "inc_deg": float(sat.GetField("INC")),
-            "raan_deg": float(sat.GetField("RAAN")),
-            "aop_deg": float(sat.GetField("AOP")),
-            "ta_deg": float(sat.GetField("TA")),
+            "raan_deg": _wrap360(float(sat.GetField("RAAN"))),
+            "aop_deg": _wrap360(float(sat.GetField("AOP"))),
+            "ta_deg": _wrap360(float(sat.GetField("TA"))),
         }
 
     def list_spacecraft(self) -> list:
@@ -604,7 +654,7 @@ class GmatSession:
         pdprop.SetField("Accuracy", 1.0e-12)
         pdprop.SetField("MinStep", 0.0)
 
-        gmat.Initialize()
+        self._reinitialize()
 
         pdprop.AddPropObject(sat)
         pdprop.PrepareInternals()
@@ -652,6 +702,8 @@ class GmatSession:
         """
         if propagator_name not in self.propagators:
             raise ValueError(f"No propagator named '{propagator_name}' in this session.")
+        if duration_sec <= 0:
+            raise ValueError("duration_sec must be strictly positive.")
 
         entry = self.propagators[propagator_name]
         gator = entry["gator"]
@@ -769,9 +821,9 @@ class GmatSession:
             "sma_km": float(sat.GetField("SMA")),
             "ecc": float(sat.GetField("ECC")),
             "inc_deg": float(sat.GetField("INC")),
-            "raan_deg": float(sat.GetField("RAAN")),
-            "aop_deg": float(sat.GetField("AOP")),
-            "ta_deg": float(sat.GetField("TA")),
+            "raan_deg": _wrap360(float(sat.GetField("RAAN"))),
+            "aop_deg": _wrap360(float(sat.GetField("AOP"))),
+            "ta_deg": _wrap360(float(sat.GetField("TA"))),
         }
 
         entry["last_keplerian_state"] = keplerian
@@ -810,11 +862,16 @@ class GmatSession:
         if spacecraft_name not in self.spacecraft:
             raise ValueError(f"No spacecraft named '{spacecraft_name}' in this session.")
 
+        if thrust_n <= 0 or isp_s <= 0 or fuel_mass_kg <= 0:
+            raise ValueError("thrust_n, isp_s and fuel_mass_kg must be strictly positive.")
+
         thr_name = thruster_name or f"Thruster_{spacecraft_name}"
+        _check_identifier(thr_name)
         if thr_name in self.thrusters:
             raise ValueError(f"A thruster named '{thr_name}' already exists in this session.")
 
         tnk_name = tank_name or f"Tank_{spacecraft_name}"
+        _check_identifier(tnk_name)
 
         self.thrusters[thr_name] = {
             "spacecraft_name": spacecraft_name,
@@ -950,15 +1007,18 @@ class GmatSession:
         fuel_exhausted = False
 
         for _ in range(n_seg):
-            # Symmetric splitting: half-step / impulse / half-step.
-            gator.Step(seg / 2.0)
-
-            dm = mdot * seg
+            dt = seg
+            dm = mdot * dt
             if dm >= fuel:
+                # Last segment: only burn for as long as the propellant lasts.
                 dm = fuel
+                dt = fuel / mdot
                 fuel_exhausted = True
             m_mid = dry_mass + fuel - dm / 2.0
-            dv_seg = (F / m_mid) * seg / 1000.0  # km/s
+            dv_seg = (F / m_mid) * dt / 1000.0  # km/s
+
+            # Symmetric splitting: half-step / impulse / half-step.
+            gator.Step(dt / 2.0)
 
             gator.UpdateSpaceObject()
             burn.SetField("Element1", ux * dv_seg)
@@ -967,12 +1027,12 @@ class GmatSession:
             burn.Fire()
             gator.UpdateFromSpaceObject()
 
-            gator.Step(seg / 2.0)
+            gator.Step(dt / 2.0)
 
             fuel -= dm
             fuel_used += dm
             dv_total += dv_seg
-            elapsed_local += seg
+            elapsed_local += dt
             history.append({
                 "elapsed_sec": base_elapsed + elapsed_local,
                 "cartesian": list(gator.GetState()),
@@ -998,6 +1058,7 @@ class GmatSession:
             "thrust_n": F,
             "isp_s": isp,
             "at_elapsed_sec": base_elapsed,
+            "fuel_exhausted": fuel_exhausted,
         })
 
         result = {
@@ -1165,19 +1226,22 @@ class GmatSession:
         converged = False
         iterations = 0
 
-        b = initial_guess_km_s if abs(initial_guess_km_s) > 1e-12 else 0.1
-        fb = trial(b)
-        if abs(fb) < best_res:
-            best_res, best_dv = abs(fb), b
-
+        guess = initial_guess_km_s if abs(initial_guess_km_s) > 1e-12 else 0.1
         grow = 0
-        while fa * fb > 0 and grow < 80:
-            b *= 1.6
+        # Expand in the guess direction first, then in the opposite one
+        # (e.g. lowering an apoapsis needs a negative prograde delta-v).
+        for b in (guess, -guess):
             fb = trial(b)
-            grow += 1
             if abs(fb) < best_res:
                 best_res, best_dv = abs(fb), b
-            if abs(b) > 50.0:  # unreasonable delta-v: give up the expansion
+            # Beyond 50 km/s the delta-v is unreasonable: give up the expansion.
+            while fa * fb > 0 and abs(b) <= 50.0:
+                b *= 1.6
+                fb = trial(b)
+                grow += 1
+                if abs(fb) < best_res:
+                    best_res, best_dv = abs(fb), b
+            if fa * fb <= 0:
                 break
 
         if fa * fb > 0:
@@ -1384,6 +1448,9 @@ class GmatSession:
         return track
 
     def get_report(self) -> dict:
+        # Sync the spacecraft objects so that "epoch" is the CURRENT epoch.
+        for entry in self.propagators.values():
+            entry["gator"].UpdateSpaceObject()
         satellites_report = []
         for name, sat in self.spacecraft.items():
             latest_state = None
@@ -1408,18 +1475,22 @@ class GmatSession:
                     "sma_km": float(sat.GetField("SMA")),
                     "ecc": float(sat.GetField("ECC")),
                     "inc_deg": float(sat.GetField("INC")),
-                    "raan_deg": float(sat.GetField("RAAN")),
-                    "aop_deg": float(sat.GetField("AOP")),
-                    "ta_deg": float(sat.GetField("TA")),
+                    "raan_deg": _wrap360(float(sat.GetField("RAAN"))),
+                    "aop_deg": _wrap360(float(sat.GetField("AOP"))),
+                    "ta_deg": _wrap360(float(sat.GetField("TA"))),
                 })
 
         propagators_report = []
         for prop_name, entry in self.propagators.items():
-            maneuvers = [
-                {"burn_name": t["burn_name"], "frame": t["frame"], "delta_v_km_s": t["delta_v_km_s"]}
-                for t in entry.get("timeline", [])
-                if t["type"] == "maneuver"
-            ]
+            maneuvers = []
+            for t in entry.get("timeline", []):
+                if t["type"] == "maneuver":
+                    maneuvers.append({"burn_name": t["burn_name"], "frame": t["frame"],
+                                      "delta_v_km_s": t["delta_v_km_s"]})
+                elif t["type"] == "finite_burn":
+                    maneuvers.append({"burn_name": t["burn_name"], "type": "finite_burn",
+                                      "direction": t["direction"],
+                                      "duration_sec": t["duration_sec"]})
             propagators_report.append({
                 "propagator_name": prop_name,
                 "spacecraft_name": entry["spacecraft_name"],
@@ -1549,23 +1620,31 @@ class GmatSession:
                 lines.append(f"{burn_name}.Element3 = {dv3};")
                 lines.append("")
 
-            # Finite-burn maneuvers: a dedicated tank + thruster + FiniteBurn
-            # per burn (direction fixed on the thruster in the VNB frame).
+            # Finite-burn maneuvers: a thruster + FiniteBurn per burn
+            # (direction fixed on the thruster in the VNB frame), all drawing
+            # from the ONE tank of the declared thruster -- a tank per burn
+            # would load the full initial propellant several times.
             # Note: API-side dynamics discretized into impulses -> the result
             # replayed here in GMAT may differ by ~0.1 % (thrust arc).
             fb_list = [t for t in entry.get("timeline", []) if t["type"] == "finite_burn"]
             if fb_list:
+                # A burn that emptied the tank ends exactly at zero fuel: GMAT
+                # aborts the run on the tiny negative overshoot without this.
+                drained = {t["tank_name"] for t in fb_list if t.get("fuel_exhausted")}
                 tank_names, thr_names = [], []
                 for i, t in enumerate(fb_list, 1):
-                    tk = f"{t['tank_name']}_{i}"
+                    tk = t["tank_name"]
                     th = f"{t['thruster_name']}_{i}"
-                    tank_names.append(tk)
                     thr_names.append(th)
-                    init_fuel = self.thrusters.get(t["thruster_name"], {}).get(
-                        "fuel_mass_kg", 0.0)
+                    if tk not in tank_names:
+                        tank_names.append(tk)
+                        init_fuel = self.thrusters.get(t["thruster_name"], {}).get(
+                            "fuel_mass_kg", 0.0)
+                        lines.append(f"Create ChemicalTank {tk};")
+                        lines.append(f"{tk}.FuelMass = {init_fuel};")
+                        if tk in drained:
+                            lines.append(f"{tk}.AllowNegativeFuelMass = true;")
                     dx, dy, dz = t["direction_vec"]
-                    lines.append(f"Create ChemicalTank {tk};")
-                    lines.append(f"{tk}.FuelMass = {init_fuel};")
                     lines.append(f"Create ChemicalThruster {th};")
                     lines.append(f"{th}.C1 = {t['thrust_n']};")
                     lines.append(f"{th}.K1 = {t['isp_s']};")

@@ -15,10 +15,7 @@ def register_report_tools(mcp):
         session: spacecraft (with their current orbital elements, propagated
         if applicable), and propagators.
         """
-        try:
-            return session.get_report()
-        except Exception as e:
-            return {"error": str(e)}
+        return session.get_report()
 
     @mcp.tool()
     def export_script(filename: str) -> dict:
@@ -32,10 +29,7 @@ def register_report_tools(mcp):
         Args:
             filename: Name of the .script file to create (e.g. "mission.script").
         """
-        try:
-            return session.export_script(filename)
-        except Exception as e:
-            return {"error": str(e)}
+        return session.export_script(filename)
 
     @mcp.tool()
     def export_python(filename: str) -> dict:
@@ -49,7 +43,4 @@ def register_report_tools(mcp):
         Args:
             filename: Name of the .py file to create (e.g. "mission.py").
         """
-        try:
-            return session.export_python(filename)
-        except Exception as e:
-            return {"error": str(e)}
+        return session.export_python(filename)

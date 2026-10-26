@@ -20,10 +20,7 @@ def register_tle_tools(mcp):
             line1: First line of the TLE (starts with "1 ").
             line2: Second line of the TLE (starts with "2 ").
         """
-        try:
-            return session.parse_tle(line1, line2)
-        except Exception as e:
-            return {"error": str(e)}
+        return session.parse_tle(line1, line2)
 
     @mcp.tool()
     def create_spacecraft_from_tle(name: str, line1: str, line2: str) -> dict:
@@ -40,7 +37,4 @@ def register_tle_tools(mcp):
             line1: First line of the TLE.
             line2: Second line of the TLE.
         """
-        try:
-            return session.create_spacecraft_from_tle(name, line1, line2)
-        except Exception as e:
-            return {"error": str(e)}
+        return session.create_spacecraft_from_tle(name, line1, line2)

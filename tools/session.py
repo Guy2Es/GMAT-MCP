@@ -23,10 +23,7 @@ def register_session_tools(mcp):
             name: Mission name (used as folder name).
             base_path: Optional base folder (default: project folder).
         """
-        try:
-            return session.set_mission(name, base_path)
-        except Exception as e:
-            return {"error": str(e)}
+        return session.set_mission(name, base_path)
 
     @mcp.tool()
     def get_mission_info() -> dict:
@@ -43,7 +40,4 @@ def register_session_tools(mcp):
         Useful to reuse an already-taken name, or to chain a new mission
         within the same process.
         """
-        try:
-            return session.reset()
-        except Exception as e:
-            return {"error": str(e)}
+        return session.reset()

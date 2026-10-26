@@ -31,12 +31,9 @@ def register_maneuver_tools(mcp):
                 (these three in an Earth-centered local frame), or "Inertial"
                 (delta-v expressed directly in EarthMJ2000Eq).
         """
-        try:
-            return session.apply_impulsive_burn(
-                propagator_name, delta_v1_km_s, delta_v2_km_s, delta_v3_km_s, frame
-            )
-        except Exception as e:
-            return {"error": str(e)}
+        return session.apply_impulsive_burn(
+            propagator_name, delta_v1_km_s, delta_v2_km_s, delta_v3_km_s, frame
+        )
 
     @mcp.tool()
     def create_thruster(
@@ -60,14 +57,11 @@ def register_maneuver_tools(mcp):
             fuel_mass_kg: Available propellant mass in kg (default 200 kg).
             tank_name: Tank name (default "Tank_<sat>").
         """
-        try:
-            return session.create_thruster(
-                spacecraft_name, thruster_name=thruster_name,
-                thrust_n=thrust_n, isp_s=isp_s,
-                fuel_mass_kg=fuel_mass_kg, tank_name=tank_name,
-            )
-        except Exception as e:
-            return {"error": str(e)}
+        return session.create_thruster(
+            spacecraft_name, thruster_name=thruster_name,
+            thrust_n=thrust_n, isp_s=isp_s,
+            fuel_mass_kg=fuel_mass_kg, tank_name=tank_name,
+        )
 
     @mcp.tool()
     def apply_finite_burn(
@@ -95,10 +89,7 @@ def register_maneuver_tools(mcp):
             segment_sec: Duration of a discretization segment (default:
                 ~ duration/20, capped by the propagator step).
         """
-        try:
-            return session.apply_finite_burn(
-                propagator_name, duration_sec, direction=direction,
-                thruster_name=thruster_name, segment_sec=segment_sec,
-            )
-        except Exception as e:
-            return {"error": str(e)}
+        return session.apply_finite_burn(
+            propagator_name, duration_sec, direction=direction,
+            thruster_name=thruster_name, segment_sec=segment_sec,
+        )

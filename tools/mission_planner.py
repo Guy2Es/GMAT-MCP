@@ -25,6 +25,12 @@ def register_mission_planner_tools(mcp):
         r1, r2 = from_sma_km, to_sma_km
         mu = EARTH_MU_KM3_S2
 
+        if min(r1, r2) <= EARTH_RADIUS_KM:
+            raise ValueError(
+                f"Radius below the Earth's radius ({EARTH_RADIUS_KM} km): these look "
+                f"like altitudes. Pass radii = altitude + {EARTH_RADIUS_KM}."
+            )
+
         a_transfer = (r1 + r2) / 2
 
         v_circ1 = math.sqrt(mu / r1)

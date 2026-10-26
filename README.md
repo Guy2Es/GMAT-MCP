@@ -22,7 +22,45 @@ Analysis Tool, NASA) to build and analyze space missions.
 
 ## Setup
 
-Setup instructions coming soon.
+1. **Virtual environment** (Python version compatible with your GMAT `bin/gmatpy/`):
+   ```
+   python -m venv gmat-mcp-env
+   gmat-mcp-env\Scripts\python.exe -m pip install -r requirements.txt
+   ```
+2. **GMAT API startup file** — once per GMAT install, from the GMAT `api/` folder:
+   ```
+   cd <GMAT>\api
+   python BuildApiStartupFile.py
+   ```
+   This writes `bin/api_startup_file.txt`.
+3. **Local loader** — copy the template, then either edit the default path or
+   set the `GMAT_INSTALL` environment variable to your GMAT folder:
+   ```
+   copy load_gmat.example.py load_gmat.py
+   ```
+4. **Check**: `gmat-mcp-env\Scripts\python.exe test_import.py` must print
+   `GMAT loaded successfully`.
+5. **Claude Desktop** — add to `claude_desktop_config.json`:
+   ```json
+   {
+     "mcpServers": {
+       "gmat-mcp": {
+         "command": "C:/path/to/GMAT-MCP/gmat-mcp-env/Scripts/python.exe",
+         "args": ["C:/path/to/GMAT-MCP/server.py"],
+         "env": {"GMAT_INSTALL": "C:/GMAT"}
+       }
+     }
+   }
+   ```
+
+## Tests
+```
+gmat-mcp-env\Scripts\python.exe -m pip install pytest
+gmat-mcp-env\Scripts\python.exe -m pytest              # all tests
+gmat-mcp-env\Scripts\python.exe -m pytest -m "not gmat" # pure-Python only
+```
+Tests marked `gmat` need a working GMAT install; each runs in its own
+process (the GMAT engine is global and a crash would take the whole run down).
 
 
 ## Structure

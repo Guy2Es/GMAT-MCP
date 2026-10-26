@@ -40,13 +40,10 @@ def register_spacecraft_tools(mcp):
             cartesian_state: Alternative to Keplerian elements — inertial state
                 [x, y, z, vx, vy, vz] in km and km/s (EarthMJ2000Eq frame).
         """
-        try:
-            return session.create_spacecraft(
-                name, sma_km, ecc, inc_deg, raan_deg, aop_deg, ta_deg,
-                epoch=epoch, cartesian_state=cartesian_state,
-            )
-        except Exception as e:
-            return {"error": str(e)}
+        return session.create_spacecraft(
+            name, sma_km, ecc, inc_deg, raan_deg, aop_deg, ta_deg,
+            epoch=epoch, cartesian_state=cartesian_state,
+        )
 
     @mcp.tool()
     def get_spacecraft_state(name: str) -> dict:
@@ -56,10 +53,7 @@ def register_spacecraft_tools(mcp):
         Args:
             name: Name of the spacecraft to query.
         """
-        try:
-            return session.get_spacecraft_state(name)
-        except Exception as e:
-            return {"error": str(e)}
+        return session.get_spacecraft_state(name)
 
     @mcp.tool()
     def list_spacecraft() -> dict:
