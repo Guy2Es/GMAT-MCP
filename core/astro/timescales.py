@@ -71,3 +71,53 @@ def gmst_rad(jd_ut1: float) -> float:
                 + 0.093104 * t**2
                 - 6.2e-6 * t**3)
     return math.radians((gmst_sec % 86400.0) / 240.0)
+
+
+def subpoint(position_km, theta_rad: float):
+    """
+    Geocentric (lat, lon) in degrees under an inertial position, the Earth
+    being rotated by theta (GMST); lon in [-180, 180).
+    """
+    rx, ry, rz = position_km[:3]
+    r = math.sqrt(rx**2 + ry**2 + rz**2)
+    lon = math.degrees(math.atan2(ry, rx) - theta_rad)
+    lon = (lon + 180.0) % 360.0 - 180.0  # normalize to ±180°
+    return math.degrees(math.asin(rz / r)), lon
+
+
+# TAI - UTC (s) from each date on (IERS Bulletin C; unchanged since 2017).
+LEAP_SECONDS = [
+    ("01 Jan 1972", 10.0), ("01 Jul 1972", 11.0), ("01 Jan 1973", 12.0),
+    ("01 Jan 1974", 13.0), ("01 Jan 1975", 14.0), ("01 Jan 1976", 15.0),
+    ("01 Jan 1977", 16.0), ("01 Jan 1978", 17.0), ("01 Jan 1979", 18.0),
+    ("01 Jan 1980", 19.0), ("01 Jul 1981", 20.0), ("01 Jul 1982", 21.0),
+    ("01 Jul 1983", 22.0), ("01 Jul 1985", 23.0), ("01 Jan 1988", 24.0),
+    ("01 Jan 1990", 25.0), ("01 Jan 1991", 26.0), ("01 Jul 1992", 27.0),
+    ("01 Jul 1993", 28.0), ("01 Jul 1994", 29.0), ("01 Jan 1996", 30.0),
+    ("01 Jul 1997", 31.0), ("01 Jan 1999", 32.0), ("01 Jan 2006", 33.0),
+    ("01 Jan 2009", 34.0), ("01 Jul 2012", 35.0), ("01 Jul 2015", 36.0),
+    ("01 Jan 2017", 37.0),
+]
+
+
+def convert_time(epoch_utc: str, to_scale: str = "TT") -> dict:
+    """UTC epoch to TAI (UTC + ΔAT) or TT (TAI + 32.184 s)."""
+    scale = to_scale.upper()
+    if scale not in ("TT", "TAI"):
+        raise ValueError("to_scale must be 'TT' or 'TAI'.")
+    jd_utc = epoch_to_jd(epoch_utc)
+    delta_at = None
+    for start, value in LEAP_SECONDS:
+        if jd_utc >= epoch_to_jd(f"{start} 00:00:00.000"):
+            delta_at = value
+    if delta_at is None:
+        raise ValueError("Epochs before 01 Jan 1972 (pre leap-second UTC) are not supported.")
+    offset = delta_at if scale == "TAI" else delta_at + 32.184
+    jd_out = jd_utc + offset / 86400.0
+    return {
+        "epoch_utc": epoch_utc,
+        "scale": scale,
+        "offset_sec": offset,
+        "epoch_converted": jd_to_gregorian(jd_out),
+        "jd_converted": jd_out,
+    }

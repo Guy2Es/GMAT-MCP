@@ -79,7 +79,11 @@ Checked against the Windows install on the same scripts: identical to ~1e-9
 - `core/spec/` — Mission Spec v1 (Pydantic): the declarative mission description
   the engine runs; JSON schema in `core/spec/schema.json` (regenerate with
   `python -m core.spec.schema`), reference missions in `core/spec/examples/`
-- `core/astro/` — pure astrodynamics helpers (time, elements, TLE), no GMAT import
+- `core/astro/` — pure astrodynamics, no GMAT import: time scales and sub-satellite point
+  (`timescales`), element conversions and time to apsis or node (`elements`), Hohmann,
+  bi-elliptic, plane change, escape velocity and Lambert (`transfers`), Tsiolkovsky
+  (`propulsion`), orbit sanity checks (`checks`), body constants (`bodies`), TLE (`tle`);
+  the analytic MCP tools are thin wrappers around it
 - `core/compiler/` — Mission Spec → GMAT `.script` (pure, deterministic): `python -m core.compiler
   spec.json -o mission.script`; reference scripts in `tests/golden/` (regenerate with
   `python -m core.compiler --update-golden`)

@@ -27,6 +27,7 @@ from core.astro import (  # noqa: F401
     parse_tle as _parse_tle,
     wrap360 as _wrap360,
 )
+from core.astro import subpoint, time_to_event
 
 
 class GmatSession:
@@ -1149,54 +1150,11 @@ class GmatSession:
         """
         if propagator_name not in self.propagators:
             raise ValueError(f"No propagator named '{propagator_name}' in this session.")
-        valid = {"periapsis", "apoapsis", "ascending_node", "descending_node"}
-        if apsis not in valid:
-            raise ValueError(f"apsis '{apsis}' unknown — expected one of {sorted(valid)}.")
-
         entry = self.propagators[propagator_name]
         gator = entry["gator"]
         gator.UpdateSpaceObject()
-        kep = _cartesian_to_keplerian(gator.GetState())
-        sma = kep["sma_km"]
-        ecc = kep["ecc"]
-        if sma <= 0:
-            raise ValueError("Unbound orbit (escape): time to apsis undefined.")
-
-        mu = EARTH_MU_KM3_S2
-        n = math.sqrt(mu / sma**3)  # mean motion (rad/s)
-        period = 2 * math.pi / n
-        two_pi = 2 * math.pi
-
-        def ta_to_mean(ta_rad):
-            E = 2 * math.atan2(math.sqrt(1 - ecc) * math.sin(ta_rad / 2),
-                               math.sqrt(1 + ecc) * math.cos(ta_rad / 2))
-            return (E - ecc * math.sin(E)) % two_pi
-
-        ta_cur = math.radians(kep["ta_deg"])
-        m_cur = ta_to_mean(ta_cur)
-
-        if apsis == "periapsis":
-            m_target = 0.0
-        elif apsis == "apoapsis":
-            m_target = math.pi
-        else:
-            # Nodes: argument of latitude u = aop + ta = 0 (ascending) or π.
-            aop = math.radians(kep["aop_deg"])
-            u_target = 0.0 if apsis == "ascending_node" else math.pi
-            ta_target = (u_target - aop) % two_pi
-            m_target = ta_to_mean(ta_target)
-
-        dt = ((m_target - m_cur) % two_pi) / n
-
-        return {
-            "propagator_name": propagator_name,
-            "apsis": apsis,
-            "time_to_apsis_sec": dt,
-            "period_sec": period,
-            "current_ta_deg": kep["ta_deg"],
-            "sma_km": sma,
-            "ecc": ecc,
-        }
+        return {"propagator_name": propagator_name,
+                **time_to_event(gator.GetState(), apsis)}
 
     def get_history(self, propagator_name: str) -> list:
         """
@@ -1255,12 +1213,8 @@ class GmatSession:
 
         track = []
         for point in history:
-            rx, ry, rz = point["cartesian"][:3]
-            r = math.sqrt(rx**2 + ry**2 + rz**2)
             theta = gmst0 + EARTH_ROTATION_RAD_S * point["elapsed_sec"]
-            lon = math.degrees(math.atan2(ry, rx) - theta)
-            lon = (lon + 180.0) % 360.0 - 180.0  # normalize to ±180°
-            lat = math.degrees(math.asin(rz / r))
+            lat, lon = subpoint(point["cartesian"], theta)
             track.append({
                 "elapsed_sec": point["elapsed_sec"],
                 "lat_deg": lat,

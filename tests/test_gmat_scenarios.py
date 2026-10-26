@@ -58,6 +58,23 @@ def test_one_period_returns_to_initial_state(gmat_run):
         res["ta_deg"] == pytest.approx(360.0, abs=1e-6)
 
 
+def test_time_to_apsis_and_ground_track_from_the_session(gmat_run):
+    res = gmat_run("""
+        s.create_spacecraft("E", 8000, 0.1, 40)
+        s.create_propagator("E")
+        s.propagate("Prop_E", 600)
+        track = s.get_ground_track("Prop_E")
+        result = {"apo": s.time_to_apsis("Prop_E", "apoapsis"),
+                  "lats": [p["lat_deg"] for p in track],
+                  "lons": [p["lon_deg"] for p in track]}
+    """)
+    period = 2 * math.pi * math.sqrt(8000**3 / 398600.4415)
+    assert res["apo"]["propagator_name"] == "Prop_E"
+    assert res["apo"]["time_to_apsis_sec"] == pytest.approx(period / 2 - 600, abs=1e-3)
+    assert res["lats"][0] == pytest.approx(0.0, abs=1e-9)   # starts at the node
+    assert max(map(abs, res["lats"])) <= 40 and all(-180 <= x < 180 for x in res["lons"])
+
+
 def test_negative_duration_rejected(gmat_run):
     res = gmat_run("""
         s.create_spacecraft("Sat1", 7000, 0.001, 28.5)
