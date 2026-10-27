@@ -73,8 +73,9 @@ def register_maneuver_tools(mcp):
     ) -> dict:
         """
         Applies a finite-burn maneuver (continuous thrust) over a given
-        duration, integrating the thrust segment by segment. Requires a
-        thruster created beforehand via create_thruster.
+        duration, integrated exactly by GMAT (BeginFiniteBurn/EndFiniteBurn).
+        The burn stops early if the tank runs dry. Requires a thruster
+        created beforehand via create_thruster.
 
         Returns the final orbital state, the total accumulated delta-v, the
         propellant consumed/remaining and the final mass.
@@ -86,8 +87,8 @@ def register_maneuver_tools(mcp):
                 "antinormal" (local VNB frame).
             thruster_name: Thruster to use (default: the spacecraft's only
                 thruster).
-            segment_sec: Duration of a discretization segment (default:
-                ~ duration/20, capped by the propagator step).
+            segment_sec: Ignored, kept for compatibility (the thrust is no
+                longer discretized).
         """
         return session.apply_finite_burn(
             propagator_name, duration_sec, direction=direction,

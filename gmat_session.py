@@ -1,13 +1,25 @@
 # gmat_session.py
 """
-Wrapper around the GMAT API (load_gmat / gmatpy).
-Centralizes the creation and tracking of GMAT objects (spacecraft,
-propagators, etc.) created during the MCP server session.
+The MCP session: a Mission Spec built tool call by tool call.
+
+Nothing here talks to GMAT. Every tool that returns a state compiles the
+whole mission and runs it in an isolated worker (core.runner); results are
+cached by spec hash, so reading a state twice runs GMAT once. A command is
+kept only if its run succeeds: a failed run leaves the session as it was.
 """
-import load_gmat
-from load_gmat import gmat
+import copy
 import math
 import os
+import tempfile
+from collections import OrderedDict
+
+from core.astro import (
+    EARTH_RADIUS_KM, EARTH_ROTATION_RAD_S, cartesian_to_keplerian, epoch_to_jd, gmst_rad,
+    parse_tle, subpoint, time_to_event, tle_state_teme, wrap360,
+)
+from core.compiler import compile_mission
+from core.runner import run_mission
+from core.spec import dump_mission, fuel_plan, load_mission, spec_hash
 
 # Project base folder (where gmat_session.py itself lives), used to resolve
 # relative export paths reliably, independently of the working directory
@@ -15,39 +27,62 @@ import os
 # guarantee a specific cwd).
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# Pure helpers live in core.astro (no GMAT import there); re-exported here
-# under their historical names for tools/ and the tests.
-from core.astro import (  # noqa: F401
-    EARTH_MU_KM3_S2, EARTH_RADIUS_KM, EARTH_ROTATION_RAD_S,
-    cartesian_to_keplerian as _cartesian_to_keplerian,
-    check_identifier as _check_identifier,
-    epoch_to_jd as _epoch_to_jd,
-    gmst_rad as _gmst_rad,
-    jd_to_gregorian as _jd_to_gregorian,
-    parse_tle as _parse_tle,
-    wrap360 as _wrap360,
-)
-from core.astro import subpoint, time_to_event
+DEFAULT_MISSION_NAME = "MCP session"
+# Per propagated spacecraft, the run adds this report (not the exported spec):
+# the raw material of get_history, the ground track and the plots.
+HISTORY_PREFIX = "History_"
+HISTORY_FIELDS = ["epoch_utc", "x_km", "y_km", "z_km", "vx_km_s", "vy_km_s", "vz_km_s"]
+CACHE_SIZE = 32
+LOG_LINES = 15
+
+_TARGET_GOALS = {
+    "apoapsis_radius_km", "periapsis_radius_km",
+    "apoapsis_altitude_km", "periapsis_altitude_km",
+    "sma_km", "ecc", "period_sec",
+}
+_TARGET_CONTROL_AXIS = {"prograde": 1, "normal": 2, "binormal": 3}
+_FINITE_BURN_DIRECTIONS = ("prograde", "retrograde", "normal", "antinormal")
+_IMPULSIVE_FRAMES = ("VNB", "LVLH", "MJ2000Eq", "Inertial")
+
+
+def _elements(final) -> dict:
+    """Elements as GMAT computed them, angles in [0, 360)."""
+    return {
+        "sma_km": final.sma_km,
+        "ecc": final.ecc,
+        "inc_deg": final.inc_deg,
+        "raan_deg": wrap360(final.raan_deg),
+        "aop_deg": wrap360(final.aop_deg),
+        "ta_deg": wrap360(final.ta_deg),
+    }
+
+
+def _cartesian(final) -> list:
+    return list(final.position_km) + list(final.velocity_km_s)
 
 
 class GmatSession:
     """
-    Represents a single GMAT session, living for the entire lifetime
-    of the server process.
+    Represents a single MCP session, living for the entire lifetime of the
+    server process. `runner` (run_mission by default) is replaceable for tests.
     """
 
-    def __init__(self):
-        self.spacecraft = {}
-        self.propagators = {}
-        self.spacecraft_creation_state = {}
-        self.thrusters = {}  # thrusters/tanks for FiniteBurn (Phase 2)
+    def __init__(self, runner=None, jobs_dir: str = None, backend=None):
+        self._runner = runner or run_mission
+        self._jobs_dir = jobs_dir
+        self._backend = backend
+        self._cache = OrderedDict()   # spec hash -> MissionRun
         self.mission_name = None
         self.output_dir = None  # None until set_mission() has been called
-        # GMAT frames/converter built on demand for TLE import
-        # (TEME -> EarthMJ2000Eq); reset to None by reset() (gmat.Clear).
-        self._teme_cs = None
-        self._eci_cs = None
-        self._coord_conv = None
+        self._clear()
+
+    def _clear(self):
+        self._draft = {"spacecraft": [], "force_models": [], "propagators": [], "sequence": []}
+        # MCP-side metadata: which spacecraft a propagator flies, what was done.
+        self.propagators = {}
+        self._epochs = {}   # spacecraft -> initial epoch (UTCGregorian)
+
+    # --- Mission folder ---------------------------------------------------------
 
     def set_mission(self, name: str, base_path: str = None) -> dict:
         """
@@ -102,30 +137,15 @@ class GmatSession:
 
     def reset(self) -> dict:
         """
-        Resets the session: clears all GMAT objects (spacecraft,
-        propagators, force models, burns...) and the Python tracking
-        dictionaries, to start from a fresh session without having to
-        restart the server. The mission name and output folder are KEPT
-        (a mission reset is a distinct action, via set_mission()).
-
-        Useful in particular to reuse an already-taken spacecraft/propagator
-        name, or to chain several missions within the same process.
+        Resets the session: removes every spacecraft, propagator and
+        command, to start from a fresh mission without having to restart the
+        server. The mission name and output folder are KEPT (a mission reset
+        is a distinct action, via set_mission()).
         """
-        n_sats = len(self.spacecraft)
+        n_sats = len(self._draft["spacecraft"])
         n_props = len(self.propagators)
-
-        # gmat.Clear() empties the engine-side GMAT object store; without it,
-        # recreating an object of the same name would fail ("already exists").
-        gmat.Clear()
-
-        self.spacecraft = {}
-        self.propagators = {}
-        self.spacecraft_creation_state = {}
-        self.thrusters = {}
-        self._teme_cs = None
-        self._eci_cs = None
-        self._coord_conv = None
-
+        self._clear()
+        self._cache.clear()
         return {
             "reset": True,
             "spacecraft_cleared": n_sats,
@@ -134,24 +154,112 @@ class GmatSession:
             "output_dir": self.output_dir,
         }
 
+    # --- Spec and runs ----------------------------------------------------------
+
+    def _mission_dict(self, draft: dict, history: bool = False) -> dict:
+        spec = {"name": self.mission_name or DEFAULT_MISSION_NAME, **copy.deepcopy(draft)}
+        if history:
+            # GMAT writes a report while propagating only: no file for a
+            # spacecraft that was never propagated.
+            flown = []
+            for cmd in draft["sequence"]:
+                if cmd["type"] == "propagate":
+                    flown += [s for s in cmd["spacecraft"] if s not in flown]
+                elif cmd["type"] == "finite_burn" and cmd["spacecraft"] not in flown:
+                    flown.append(cmd["spacecraft"])
+            spec["outputs"] = [{"type": "report", "name": f"{HISTORY_PREFIX}{sat}",
+                                "spacecraft": sat, "fields": HISTORY_FIELDS} for sat in flown]
+        return spec
+
+    def mission(self):
+        """The current spec, validated (what export_script compiles)."""
+        if not self._draft["spacecraft"]:
+            raise ValueError("No spacecraft in the session — call create_spacecraft() first.")
+        return load_mission(self._mission_dict(self._draft))
+
+    def _validate(self, draft: dict):
+        return load_mission(self._mission_dict(draft))
+
+    def new_job_dir(self, key: str) -> str:
+        """A new, empty job folder: $GMCP_JOBS_DIR, else output/_jobs/ (kept)."""
+        root = self._jobs_dir or os.environ.get("GMCP_JOBS_DIR") or \
+            os.path.join(PROJECT_DIR, "output", "_jobs")
+        os.makedirs(root, exist_ok=True)
+        return tempfile.mkdtemp(prefix=key[:12] + "-", dir=root)
+
+    def _run(self, draft: dict):
+        """Runs a draft (cached by spec hash); raises if GMAT did not finish."""
+        mission = load_mission(self._mission_dict(draft, history=True))
+        key = spec_hash(mission)
+        if key in self._cache:
+            self._cache.move_to_end(key)
+            return self._cache[key]
+        mr = self._runner(mission, self.new_job_dir(key), backend=self._backend)
+        if not mr.run.ok:
+            tail = "\n".join(mr.run.log_tail.splitlines()[-LOG_LINES:])
+            raise RuntimeError(f"GMAT run {mr.run.status.value} ({mr.run.reason}); "
+                               f"nothing was changed. Job folder: {mr.run.job_dir}\n{tail}")
+        self._cache[key] = mr
+        while len(self._cache) > CACHE_SIZE:
+            self._cache.popitem(last=False)
+        return mr
+
+    def _results(self):
+        return self._run(self._draft).results
+
+    def _try(self, change):
+        """
+        Applies change(draft) to a copy, validates and runs it. The caller
+        adopts the draft (self._draft = draft) once it accepts the result.
+        """
+        draft = copy.deepcopy(self._draft)
+        change(draft)
+        self._validate(draft)
+        return draft, self._run(draft).results
+
+    def _sat(self, draft: dict, name: str) -> dict:
+        return next(sc for sc in draft["spacecraft"] if sc["name"] == name)
+
+    def _entry(self, propagator_name: str) -> dict:
+        if propagator_name not in self.propagators:
+            raise ValueError(f"No propagator named '{propagator_name}' in this session.")
+        return self.propagators[propagator_name]
+
+    def _elapsed(self, sat_name: str) -> float:
+        """Time flown by a spacecraft so far, all its propagators together."""
+        return sum(t["duration_sec"] for e in self.propagators.values()
+                   if e["spacecraft_name"] == sat_name
+                   for t in e["timeline"] if t["type"] in ("propagate", "finite_burn"))
+
+    def _record(self, entry: dict, event: dict, source: str):
+        if event["type"] in ("propagate", "finite_burn"):
+            entry["total_propagated_sec"] += event["duration_sec"]
+        entry["timeline"].append(event)
+        entry["last_state_source"] = source
+
+    # --- Spacecraft -------------------------------------------------------------
+
+    def _add_spacecraft(self, sat: dict) -> None:
+        if any(sc["name"] == sat["name"] for sc in self._draft["spacecraft"]):
+            raise ValueError(
+                f"A spacecraft named '{sat['name']}' already exists in this session."
+            )
+        draft = copy.deepcopy(self._draft)
+        draft["spacecraft"].append(sat)
+        self._validate(draft)
+        self._draft = draft
+
     def create_spacecraft(self, name: str, sma_km: float = None, ecc: float = None,
-                           inc_deg: float = None, raan_deg: float = 0.0,
-                           aop_deg: float = 0.0, ta_deg: float = 0.0,
-                           epoch: str = "01 Jan 2026 00:00:00.000",
-                           cartesian_state: list = None) -> dict:
+                          inc_deg: float = None, raan_deg: float = 0.0,
+                          aop_deg: float = 0.0, ta_deg: float = 0.0,
+                          epoch: str = "01 Jan 2026 00:00:00.000",
+                          cartesian_state: list = None) -> dict:
         """
         Creates a spacecraft, either from Keplerian elements (sma_km/ecc/inc_deg...)
         or from a cartesian state [x, y, z, vx, vy, vz] (km, km/s) in the
         inertial EarthMJ2000Eq frame. The two modes are mutually exclusive.
         """
-        _check_identifier(name)
-        if name in self.spacecraft:
-            raise ValueError(
-                f"A spacecraft named '{name}' already exists in this session."
-            )
-
-        use_cartesian = cartesian_state is not None
-        if use_cartesian:
+        if cartesian_state is not None:
             if sma_km is not None or ecc is not None or inc_deg is not None:
                 raise ValueError(
                     "cartesian_state and the Keplerian elements (sma_km/ecc/inc_deg) "
@@ -161,336 +269,126 @@ class GmatSession:
                 raise ValueError(
                     "cartesian_state must contain 6 values [x, y, z, vx, vy, vz]."
                 )
+            state = {"type": "cartesian", "position_km": list(cartesian_state[:3]),
+                     "velocity_km_s": list(cartesian_state[3:])}
+            kep = cartesian_to_keplerian(cartesian_state)
+            creation = {k: kep[k] for k in
+                        ("sma_km", "ecc", "inc_deg", "raan_deg", "aop_deg", "ta_deg")}
         elif sma_km is None or ecc is None or inc_deg is None:
             raise ValueError(
                 "Provide either the Keplerian elements (sma_km, ecc, inc_deg), "
                 "or a cartesian_state."
             )
-
-        sat = gmat.Construct("Spacecraft", name)
-        sat.SetField("DateFormat", "UTCGregorian")
-        sat.SetField("Epoch", epoch)
-        sat.SetField("CoordinateSystem", "EarthMJ2000Eq")
-
-        if use_cartesian:
-            x, y, z, vx, vy, vz = cartesian_state
-            sat.SetField("DisplayStateType", "Cartesian")
-            sat.SetField("X", x)
-            sat.SetField("Y", y)
-            sat.SetField("Z", z)
-            sat.SetField("VX", vx)
-            sat.SetField("VY", vy)
-            sat.SetField("VZ", vz)
-            # Creation state stored in Keplerian form (the .script/.py export
-            # declares spacecraft in Keplerian, cf. export_script).
-            kep = _cartesian_to_keplerian(cartesian_state)
-            creation = {
-                "sma_km": kep["sma_km"],
-                "ecc": kep["ecc"],
-                "inc_deg": kep["inc_deg"],
-                "raan_deg": kep["raan_deg"],
-                "aop_deg": kep["aop_deg"],
-                "ta_deg": kep["ta_deg"],
-                "epoch": epoch,
-            }
         else:
-            sat.SetField("DisplayStateType", "Keplerian")
-            sat.SetField("SMA", sma_km)
-            sat.SetField("ECC", ecc)
-            sat.SetField("INC", inc_deg)
-            sat.SetField("RAAN", raan_deg)
-            sat.SetField("AOP", aop_deg)
-            sat.SetField("TA", ta_deg)
-            creation = {
-                "sma_km": sma_km,
-                "ecc": ecc,
-                "inc_deg": inc_deg,
-                "raan_deg": raan_deg,
-                "aop_deg": aop_deg,
-                "ta_deg": ta_deg,
-                "epoch": epoch,
-            }
+            creation = {"sma_km": sma_km, "ecc": ecc, "inc_deg": inc_deg,
+                        "raan_deg": raan_deg, "aop_deg": aop_deg, "ta_deg": ta_deg}
+            state = {"type": "keplerian", **creation}
 
-        self.spacecraft[name] = sat
-
-        # Stored separately from last_keplerian_state (Phase 2/3): export_script()
-        # must declare the spacecraft in its CREATION state, not its final state
-        # -- the Propagate/Maneuver timeline (Phase 5) is what is meant to
-        # evolve the state from that starting point. Reusing last_keplerian_state
-        # for the initial declaration would replay the entire mission on top of
-        # an already-arrived spacecraft, doubling the effect of maneuvers/propagations.
-        self.spacecraft_creation_state[name] = creation
-
-        # Necessary for GMAT to convert the input state into an internal state
-        # -- without this, a re-read (GetField) returns 0.
-        self._reinitialize()
-
-        return {"name": name, **creation}
-
-    def _reinitialize(self):
-        """
-        gmat.Initialize() that keeps the existing propagators usable.
-
-        A bare gmat.Initialize() invalidates every `gator` handle already
-        obtained via GetPropagator() -- the next Step()/GetState() then
-        segfaults the whole server process (found in practice as soon as a
-        second spacecraft/propagator was created). We push each propagated
-        state back to its spacecraft first (Initialize re-reads the
-        spacecraft fields, epoch included), then re-prepare every propagator
-        and fetch a fresh handle.
-        """
-        for entry in self.propagators.values():
-            entry["gator"].UpdateSpaceObject()
-        gmat.Initialize()
-        for entry in self.propagators.values():
-            entry["pdprop"].PrepareInternals()
-            entry["gator"] = entry["pdprop"].GetPropagator()
+        self._add_spacecraft({"name": name, "epoch": epoch, "state": state})
+        self._epochs[name] = epoch
+        return {"name": name, **creation, "epoch": epoch}
 
     @staticmethod
     def parse_tle(line1: str, line2: str) -> dict:
         """
         Reads a TLE (2 lines) and returns its mean elements (SGP4), without
-        creating anything in GMAT. The semi-major axis is derived from the
-        mean motion.
+        creating anything. The semi-major axis is derived from the mean motion.
         """
-        return _parse_tle(line1, line2)
-
-    def _ensure_teme_frames(self):
-        """Builds (once) the TEME/MJ2000Eq frames and the converter."""
-        if self._coord_conv is not None:
-            return
-        ss = gmat.GetSolarSystem()
-        self._teme_cs = gmat.Construct("CoordinateSystem", "TLE_TEME", "Earth", "TEME")
-        self._eci_cs = gmat.Construct("CoordinateSystem", "TLE_MJ2000", "Earth", "MJ2000Eq")
-        self._teme_cs.SetSolarSystem(ss)
-        self._eci_cs.SetSolarSystem(ss)
-        self._reinitialize()
-        self._coord_conv = gmat.CoordinateConverter()
+        return parse_tle(line1, line2)
 
     def create_spacecraft_from_tle(self, name: str, line1: str, line2: str) -> dict:
         """
-        Creates a spacecraft from a TLE: propagates SGP4 to the TLE epoch to
-        obtain the state (position/velocity) in the TEME frame, converts it to
-        EarthMJ2000Eq via GMAT, and creates the spacecraft at that cartesian state.
-
-        Call BEFORE create_propagator (like create_spacecraft, the method
-        calls gmat.Initialize()). The osculating/mean difference means the
-        re-read SMA may differ by ~10 km from the TLE's mean elements — this is normal.
+        Creates a spacecraft from a TLE. The spec keeps the TLE; the compiled
+        script declares its SGP4 state at the TLE epoch in a TEME frame and
+        GMAT converts it to EarthMJ2000Eq (one run reads that state back).
         """
-        from sgp4.api import Satrec
-        sat = Satrec.twoline2rv(line1.strip(), line2.strip())
-
-        jd, fr = sat.jdsatepoch, sat.jdsatepochF
-        err, r_teme, v_teme = sat.sgp4(jd, fr)
-        if err != 0:
-            raise ValueError(f"SGP4 propagation failed (code {err}) at the TLE epoch.")
-
-        self._ensure_teme_frames()
-
-        # A1ModJulian epoch ≈ JD_utc - 2430000.0. The A1/UTC difference (~37 s)
-        # is negligible for the TEME->J2000 rotation matrix (precession/
-        # nutation vary on the order of arcsec/day).
-        epoch_a1mjd = (jd + fr) - 2430000.0
-        instate = gmat.Rvector6(r_teme[0], r_teme[1], r_teme[2],
-                                v_teme[0], v_teme[1], v_teme[2])
-        outstate = gmat.Rvector6()
-        self._coord_conv.Convert(epoch_a1mjd, instate, self._teme_cs,
-                                 outstate, self._eci_cs)
-        j2000_state = [outstate[i] for i in range(6)]
-
-        epoch_str = _jd_to_gregorian(jd + fr)
-        result = self.create_spacecraft(name, epoch=epoch_str,
-                                        cartesian_state=j2000_state)
-        result["norad_id"] = sat.satnum
-        result["source"] = "TLE/SGP4"
-        return result
-
-    def get_spacecraft_state(self, name: str) -> dict:
-        if name not in self.spacecraft:
-            raise ValueError(f"No spacecraft named '{name}' in this session.")
-
-        sat = self.spacecraft[name]
-        # The spacecraft object is NOT updated by Step() (cf. propagate): push
-        # the propagated state back first, otherwise this returns the
-        # creation state.
-        for entry in self.propagators.values():
-            if entry["spacecraft_name"] == name:
-                entry["gator"].UpdateSpaceObject()
+        self._add_spacecraft({"name": name, "state": {"type": "tle", "line1": line1,
+                                                      "line2": line2}})
+        try:
+            final = self._results().final[name]
+        except Exception:
+            self._draft["spacecraft"].pop()
+            raise
+        self._epochs[name] = tle_state_teme(line1, line2)["epoch"]
+        kep = cartesian_to_keplerian(_cartesian(final))
         return {
             "name": name,
-            "epoch": sat.GetField("Epoch"),
-            "sma_km": float(sat.GetField("SMA")),
-            "ecc": float(sat.GetField("ECC")),
-            "inc_deg": float(sat.GetField("INC")),
-            "raan_deg": _wrap360(float(sat.GetField("RAAN"))),
-            "aop_deg": _wrap360(float(sat.GetField("AOP"))),
-            "ta_deg": _wrap360(float(sat.GetField("TA"))),
+            **{k: kep[k] for k in ("sma_km", "ecc", "inc_deg", "raan_deg", "aop_deg", "ta_deg")},
+            "epoch": final.epoch_utc,
+            "norad_id": parse_tle(line1, line2)["norad_id"],
+            "source": "TLE/SGP4",
         }
 
-    def list_spacecraft(self) -> list:
-        return list(self.spacecraft.keys())
+    def get_spacecraft_state(self, name: str) -> dict:
+        if name not in self._epochs:
+            raise ValueError(f"No spacecraft named '{name}' in this session.")
+        final = self._results().final[name]
+        return {"name": name, "epoch": final.epoch_utc, **_elements(final)}
 
-    # Gravitational coefficient files available in the GMAT installation
-    # (C:/GMAT/data/gravity/earth/) and their maximum degree/order.
-    _GRAVITY_FILES = {
-        "JGM2": ("JGM2.cof", 70),
-        "JGM3": ("JGM3.cof", 70),
-        "EGM96": ("EGM96.cof", 360),
-    }
-    # Bodies accepted as third-bodies (tolerant of the usual LLM aliases).
-    _THIRD_BODY_ALIASES = {
-        "MOON": "Luna", "LUNA": "Luna",
-        "SUN": "Sun", "SOL": "Sun",
-        "JUPITER": "Jupiter", "MARS": "Mars", "VENUS": "Venus",
-    }
+    def list_spacecraft(self) -> list:
+        return [sc["name"] for sc in self._draft["spacecraft"]]
+
+    # --- Propagators --------------------------------------------------------------
 
     def create_propagator(self, spacecraft_name: str,
-                           propagator_name: str = None,
-                           step_size_sec: float = 60.0,
-                           gravity_degree: int = 0,
-                           gravity_order: int = None,
-                           gravity_file: str = "JGM3",
-                           third_bodies: list = None,
-                           enable_drag: bool = False,
-                           atmosphere_model: str = "MSISE90",
-                           enable_srp: bool = False,
-                           dry_mass_kg: float = 850.0,
-                           cd: float = 2.2,
-                           drag_area_m2: float = 15.0,
-                           cr: float = 1.8,
-                           srp_area_m2: float = 1.0) -> dict:
+                          propagator_name: str = None,
+                          step_size_sec: float = 60.0,
+                          gravity_degree: int = 0,
+                          gravity_order: int = None,
+                          gravity_file: str = "JGM3",
+                          third_bodies: list = None,
+                          enable_drag: bool = False,
+                          atmosphere_model: str = "MSISE90",
+                          enable_srp: bool = False,
+                          dry_mass_kg: float = 850.0,
+                          cd: float = 2.2,
+                          drag_area_m2: float = 15.0,
+                          cr: float = 1.8,
+                          srp_area_m2: float = 1.0) -> dict:
         """
-        Creates a ForceModel + Propagator associated with an existing spacecraft.
+        Adds a force model and a propagator for an existing spacecraft.
 
         By default (gravity_degree=0), the force model is a simple Earth
-        point-mass — identical to the historical behavior. Pass parameters to
-        enrich the model (harmonics, third-bodies, drag, SRP).
+        point-mass. Pass parameters to enrich the model (harmonics,
+        third-bodies, drag, SRP). The integrator's maximum step is the step
+        size, so the state history is sampled at least that often.
         """
-        if spacecraft_name not in self.spacecraft:
+        if spacecraft_name not in self._epochs:
             raise ValueError(f"No spacecraft named '{spacecraft_name}' in this session.")
-
         prop_name = propagator_name or f"Prop_{spacecraft_name}"
         if prop_name in self.propagators:
             raise ValueError(
                 f"A propagator named '{prop_name}' already exists in this session."
             )
-
-        sat = self.spacecraft[spacecraft_name]
-
         gravity_order = gravity_degree if gravity_order is None else gravity_order
+        fm_name = f"FM_{prop_name}"
 
-        # --- Force-parameter validation (before any construction) ---
-        third_body_names = []
-        if third_bodies:
-            for body in third_bodies:
-                key = str(body).strip().upper()
-                if key not in self._THIRD_BODY_ALIASES:
-                    raise ValueError(
-                        f"Third-body '{body}' unknown — expected one of "
-                        f"{sorted(set(self._THIRD_BODY_ALIASES.values()))}."
-                    )
-                third_body_names.append(self._THIRD_BODY_ALIASES[key])
-
-        if gravity_degree > 0:
-            if gravity_file not in self._GRAVITY_FILES:
-                raise ValueError(
-                    f"Gravity file '{gravity_file}' unknown — expected one of "
-                    f"{sorted(self._GRAVITY_FILES)}."
-                )
-            _, max_degree = self._GRAVITY_FILES[gravity_file]
-            if gravity_degree > max_degree:
-                raise ValueError(
-                    f"gravity_degree={gravity_degree} exceeds the maximum "
-                    f"({max_degree}) of the {gravity_file} model."
-                )
-            if gravity_order > gravity_degree:
-                raise ValueError(
-                    f"gravity_order={gravity_order} cannot exceed "
-                    f"gravity_degree={gravity_degree}."
-                )
-
-        # --- Spacecraft physical properties (only if drag/SRP) ---
-        # Must be set BEFORE gmat.Initialize() / PrepareInternals().
+        draft = copy.deepcopy(self._draft)
+        sat = self._sat(draft, spacecraft_name)
+        if enable_drag or enable_srp:
+            sat["dry_mass_kg"] = dry_mass_kg
         if enable_drag:
-            sat.SetField("DryMass", dry_mass_kg)
-            sat.SetField("Cd", cd)
-            sat.SetField("DragArea", drag_area_m2)
+            sat.update(cd=cd, drag_area_m2=drag_area_m2)
         if enable_srp:
-            sat.SetField("DryMass", dry_mass_kg)
-            sat.SetField("Cr", cr)
-            sat.SetField("SRPArea", srp_area_m2)
-
-        # --- Force model ---
-        fm = gmat.Construct("ForceModel", f"FM_{spacecraft_name}")
-        fm.SetField("CentralBody", "Earth")
-
-        # Earth gravity: spherical harmonics if a degree is requested,
-        # otherwise point-mass (historical behavior). Drag needs Earth as a
-        # primary body, i.e. a GravityField: degree 0 is the point mass.
-        if gravity_degree > 0 or enable_drag:
-            cof_file, _ = self._GRAVITY_FILES[gravity_file]
-            earthgrav = gmat.Construct("GravityField")
-            earthgrav.SetField("BodyName", "Earth")
-            earthgrav.SetField("Degree", gravity_degree)
-            earthgrav.SetField("Order", gravity_order if gravity_degree > 0 else 0)
-            earthgrav.SetField("PotentialFile", cof_file)
-            fm.AddForce(earthgrav)
-        else:
-            pointmass = gmat.Construct("PointMassForce")
-            pointmass.SetField("BodyName", "Earth")
-            fm.AddForce(pointmass)
-
-        # Third-bodies: one PointMassForce per body (DE421 ephemerides).
-        for body in third_body_names:
-            tb = gmat.Construct("PointMassForce")
-            tb.SetField("BodyName", body)
-            fm.AddForce(tb)
-
-        # Atmospheric drag.
+            sat.update(cr=cr, srp_area_m2=srp_area_m2)
+        fm = {"name": fm_name,
+              "gravity": {"degree": gravity_degree, "order": gravity_order, "file": gravity_file},
+              "third_bodies": list(third_bodies or []), "srp": enable_srp}
         if enable_drag:
-            drag = gmat.Construct("DragForce")
-            drag.SetField("AtmosphereModel", atmosphere_model)
-            atmos = gmat.Construct(atmosphere_model)
-            drag.SetReference(atmos)
-            # Constant solar/geomagnetic flux (v1): avoids any dependence on
-            # the date and on space-weather files.
-            drag.SetField("HistoricWeatherSource", "ConstantFluxAndGeoMag")
-            drag.SetField("PredictedWeatherSource", "ConstantFluxAndGeoMag")
-            drag.SetField("F107", 150.0)
-            drag.SetField("F107A", 150.0)
-            drag.SetField("MagneticIndex", 3.0)
-            fm.AddForce(drag)
+            fm["drag"] = {"model": atmosphere_model}
+        draft["force_models"].append(fm)
+        draft["propagators"].append({"name": prop_name, "force_model": fm_name,
+                                     "initial_step_s": step_size_sec,
+                                     "max_step_s": step_size_sec})
+        mission = self._validate(draft)
+        self._draft = draft
 
-        # Solar radiation pressure.
-        if enable_srp:
-            srp = gmat.Construct("SolarRadiationPressure")
-            srp.SetField("SRPModel", "Spherical")
-            fm.AddForce(srp)
-
-        # --- Propagator + integrator ---
-        pdprop = gmat.Construct("Propagator", prop_name)
-        integrator = gmat.Construct("PrinceDormand78", f"Integ_{spacecraft_name}")
-        pdprop.SetReference(integrator)
-        pdprop.SetReference(fm)
-        pdprop.SetField("InitialStepSize", step_size_sec)
-        pdprop.SetField("Accuracy", 1.0e-12)
-        pdprop.SetField("MinStep", 0.0)
-
-        self._reinitialize()
-
-        pdprop.AddPropObject(sat)
-        pdprop.PrepareInternals()
-
-        # Important: the real object to "step" is not pdprop itself, but this
-        # reference retrieved after PrepareInternals().
-        gator = pdprop.GetPropagator()
-
-        # Configuration stored for traceability and the .script/.py export.
         force_config = {
             "gravity_degree": gravity_degree,
             "gravity_order": gravity_order,
             "gravity_file": gravity_file,
-            "third_bodies": third_body_names,
+            "third_bodies": next(f.third_bodies for f in mission.force_models
+                                 if f.name == fm_name),
             "enable_drag": enable_drag,
             "atmosphere_model": atmosphere_model,
             "enable_srp": enable_srp,
@@ -500,15 +398,13 @@ class GmatSession:
             "cr": cr,
             "srp_area_m2": srp_area_m2,
         }
-
         self.propagators[prop_name] = {
-            "pdprop": pdprop,
-            "gator": gator,
-            "step_size_sec": step_size_sec,
             "spacecraft_name": spacecraft_name,
+            "step_size_sec": step_size_sec,
             "force_config": force_config,
+            "timeline": [],
+            "total_propagated_sec": 0.0,
         }
-
         return {
             "propagator_name": prop_name,
             "spacecraft_name": spacecraft_name,
@@ -518,61 +414,31 @@ class GmatSession:
 
     def propagate(self, propagator_name: str, duration_sec: float) -> dict:
         """
-        Propagates the orbit associated with this propagator for duration_sec
-        seconds, and returns the final orbital state (converted from the raw
-        cartesian vector, see note on resynchronization).
+        Propagates the spacecraft of this propagator for duration_sec
+        seconds, and returns its final orbital state.
         """
-        if propagator_name not in self.propagators:
-            raise ValueError(f"No propagator named '{propagator_name}' in this session.")
+        entry = self._entry(propagator_name)
         if duration_sec <= 0:
             raise ValueError("duration_sec must be strictly positive.")
+        sat_name = entry["spacecraft_name"]
+        draft, results = self._try(lambda d: d["sequence"].append({
+            "type": "propagate", "propagator": propagator_name, "spacecraft": [sat_name],
+            "stop": {"type": "duration", "seconds": duration_sec}}))
+        self._draft = draft
+        self._record(entry, {"type": "propagate", "duration_sec": duration_sec}, "propagated")
+        return {"name": sat_name, **cartesian_to_keplerian(_cartesian(results.final[sat_name]))}
 
+    # --- Maneuvers ----------------------------------------------------------------
+
+    def _burn_name(self, propagator_name: str, kind: str) -> str:
         entry = self.propagators[propagator_name]
-        gator = entry["gator"]
-        step = entry["step_size_sec"]
-
-        # History sampled at each Step(), on a global time axis (accumulated
-        # over all propagate() calls of this propagator) — it is the raw
-        # material of the visualization tools (Phase 6).
-        base_elapsed = entry.get("total_propagated_sec", 0.0)
-        history = entry.setdefault("history", [])
-        if not history:
-            history.append({
-                "elapsed_sec": base_elapsed,
-                "cartesian": list(gator.GetState()),
-            })
-
-        elapsed = 0.0
-        while elapsed < duration_sec:
-            this_step = min(step, duration_sec - elapsed)
-            gator.Step(this_step)
-            elapsed += this_step
-            history.append({
-                "elapsed_sec": base_elapsed + elapsed,
-                "cartesian": list(gator.GetState()),
-            })
-
-        final_cartesian_state = gator.GetState()
-        keplerian = _cartesian_to_keplerian(final_cartesian_state)
-
-        # NEW: we store the result so that get_report()/export_script()
-        # reflect the actually-propagated state, not just the creation state.
-        entry["total_propagated_sec"] = entry.get("total_propagated_sec", 0.0) + duration_sec
-        entry["last_keplerian_state"] = keplerian
-        entry["last_cartesian_state"] = list(final_cartesian_state)
-        entry["last_state_source"] = "propagated"
-        entry.setdefault("timeline", []).append(
-            {"type": "propagate", "duration_sec": duration_sec}
-        )
-
-        return {
-            "name": entry["spacecraft_name"],
-            **keplerian,
-        }
+        n = sum(1 for t in entry["timeline"] if t["type"] == kind)
+        prefix = "Burn" if kind == "maneuver" else "FiniteBurn"
+        return f"{prefix}_{propagator_name}_{n + 1}"
 
     def apply_impulsive_burn(self, propagator_name: str, delta_v1_km_s: float,
-                              delta_v2_km_s: float = 0.0, delta_v3_km_s: float = 0.0,
-                              frame: str = "VNB") -> dict:
+                             delta_v2_km_s: float = 0.0, delta_v3_km_s: float = 0.0,
+                             frame: str = "VNB") -> dict:
         """
         Applies an impulsive maneuver (instantaneous delta-v) to the
         spacecraft associated with this propagator, in the requested frame,
@@ -583,127 +449,50 @@ class GmatSession:
                 "MJ2000Eq" (these three in an Earth-centered local frame), or
                 "Inertial" (delta-v expressed directly in EarthMJ2000Eq).
         """
-        if propagator_name not in self.propagators:
-            raise ValueError(f"No propagator named '{propagator_name}' in this session.")
-
-        local_axes = {"VNB", "LVLH", "MJ2000Eq"}
-        if frame not in local_axes and frame != "Inertial":
-            raise ValueError(f"Frame '{frame}' unknown — expected one of {sorted(local_axes)} or 'Inertial'.")
-
-        entry = self.propagators[propagator_name]
+        entry = self._entry(propagator_name)
+        if frame not in _IMPULSIVE_FRAMES:
+            raise ValueError(f"Frame '{frame}' unknown — expected one of "
+                             f"{sorted(_IMPULSIVE_FRAMES[:3])} or 'Inertial'.")
         sat_name = entry["spacecraft_name"]
-        sat = self.spacecraft[sat_name]
-        gator = entry["gator"]
-
-        # PITFALL 1 (found in practice): sat has a cartesian state distinct
-        # from gator's (same desynchronization as after Step(), cf. Phase 2)
-        # -- without this sync, Fire() applies the delta-v to the CREATION
-        # state, silently, even if the spacecraft has already been propagated.
-        gator.UpdateSpaceObject()
-
-        burn_count = sum(1 for t in entry.get("timeline", []) if t["type"] == "maneuver")
-        burn_name = f"Burn_{propagator_name}_{burn_count + 1}"
-        burn = gmat.Construct("ImpulsiveBurn", burn_name)
-
-        if frame == "Inertial":
-            burn.SetField("CoordinateSystem", "EarthMJ2000Eq")
-        else:
-            burn.SetField("CoordinateSystem", "Local")
-            burn.SetField("Origin", "Earth")
-            burn.SetField("Axes", frame)
-
-        burn.SetField("Element1", delta_v1_km_s)
-        burn.SetField("Element2", delta_v2_km_s)
-        burn.SetField("Element3", delta_v3_km_s)
-
-        # PITFALL 2 (found in practice): without SetSolarSystem, Fire() raises
-        # "SolarSystem is NULL". Do NOT fix this with a second
-        # gmat.Initialize() -- it invalidates the `gator` handle already
-        # obtained via GetPropagator() (confirmed: GetState() then raises a
-        # RuntimeError). SetSolarSystem is the targeted fix, with no side
-        # effect on the rest of the session.
-        burn.SetSolarSystem(gmat.GetSolarSystem())
-        burn.SetSpacecraftToManeuver(sat)
-        burn.Fire()
-
-        # Push sat's post-burn state back to gator, so that the next Step()
-        # calls start from the correct state.
-        gator.UpdateFromSpaceObject()
-
-        # Post-burn sample in the history (same elapsed_sec: the burn is
-        # instantaneous) — the velocity discontinuity thus appears in the
-        # plots at the right place.
-        at_elapsed_sec = entry.get("total_propagated_sec", 0.0)
-        entry.setdefault("history", []).append({
-            "elapsed_sec": at_elapsed_sec,
-            "cartesian": list(gator.GetState()),
-        })
-
-        keplerian = {
-            "sma_km": float(sat.GetField("SMA")),
-            "ecc": float(sat.GetField("ECC")),
-            "inc_deg": float(sat.GetField("INC")),
-            "raan_deg": _wrap360(float(sat.GetField("RAAN"))),
-            "aop_deg": _wrap360(float(sat.GetField("AOP"))),
-            "ta_deg": _wrap360(float(sat.GetField("TA"))),
-        }
-
-        entry["last_keplerian_state"] = keplerian
-        entry["last_state_source"] = "maneuvered"
-        entry.setdefault("timeline", []).append({
-            "type": "maneuver",
-            "burn_name": burn_name,
-            "frame": frame,
-            "delta_v_km_s": [delta_v1_km_s, delta_v2_km_s, delta_v3_km_s],
-            "at_elapsed_sec": at_elapsed_sec,
-        })
-
-        return {
-            "name": sat_name,
-            "burn_name": burn_name,
-            "frame": frame,
-            "delta_v_km_s": [delta_v1_km_s, delta_v2_km_s, delta_v3_km_s],
-            **keplerian,
-        }
+        burn_name = self._burn_name(propagator_name, "maneuver")
+        dv = [delta_v1_km_s, delta_v2_km_s, delta_v3_km_s]
+        draft, results = self._try(lambda d: d["sequence"].append({
+            "type": "impulsive_burn", "name": burn_name, "spacecraft": sat_name,
+            "frame": frame, "delta_v_km_s": dv}))
+        self._draft = draft
+        self._record(entry, {"type": "maneuver", "burn_name": burn_name, "frame": frame,
+                             "delta_v_km_s": dv, "at_elapsed_sec": self._elapsed(sat_name)},
+                     "maneuvered")
+        return {"name": sat_name, "burn_name": burn_name, "frame": frame,
+                "delta_v_km_s": dv, **_elements(results.final[sat_name])}
 
     def create_thruster(self, spacecraft_name: str, thruster_name: str = None,
                         thrust_n: float = 440.0, isp_s: float = 320.0,
                         fuel_mass_kg: float = 200.0,
                         tank_name: str = None) -> dict:
         """
-        Declares a chemical thruster (constant thrust) + its tank for a
+        Declares a chemical thruster (constant thrust) and its tank on a
         spacecraft, in view of a finite-burn maneuver (apply_finite_burn).
-
-        The configuration is stored on the Python side (thrust, Isp,
-        propellant): the burn dynamics are integrated by us segment by
-        segment. The GMAT ChemicalTank/ChemicalThruster objects are NOT
-        constructed directly here, to avoid risking invalidating an
-        already-prepared propagator (any later gmat.Initialize() breaks the
-        internal handle); they are, however, faithfully generated in export_script().
         """
-        if spacecraft_name not in self.spacecraft:
+        if spacecraft_name not in self._epochs:
             raise ValueError(f"No spacecraft named '{spacecraft_name}' in this session.")
-
         if thrust_n <= 0 or isp_s <= 0 or fuel_mass_kg <= 0:
             raise ValueError("thrust_n, isp_s and fuel_mass_kg must be strictly positive.")
-
         thr_name = thruster_name or f"Thruster_{spacecraft_name}"
-        _check_identifier(thr_name)
-        if thr_name in self.thrusters:
-            raise ValueError(f"A thruster named '{thr_name}' already exists in this session.")
-
         tnk_name = tank_name or f"Tank_{spacecraft_name}"
-        _check_identifier(tnk_name)
-
-        self.thrusters[thr_name] = {
-            "spacecraft_name": spacecraft_name,
-            "tank_name": tnk_name,
-            "thrust_n": thrust_n,
-            "isp_s": isp_s,
-            "fuel_mass_kg": fuel_mass_kg,
-            "fuel_remaining_kg": fuel_mass_kg,
-        }
-
+        for sc in self._draft["spacecraft"]:
+            if any(t["name"] == thr_name for t in sc.get("thrusters", [])):
+                raise ValueError(f"A thruster named '{thr_name}' already exists in this session.")
+            if any(t["name"] == tnk_name for t in sc.get("tanks", [])):
+                raise ValueError(f"A tank named '{tnk_name}' already exists in this session "
+                                 f"— give another tank_name.")
+        draft = copy.deepcopy(self._draft)
+        sat = self._sat(draft, spacecraft_name)
+        sat.setdefault("tanks", []).append({"name": tnk_name, "fuel_mass_kg": fuel_mass_kg})
+        sat.setdefault("thrusters", []).append({"name": thr_name, "tank": tnk_name,
+                                                "thrust_n": thrust_n, "isp_s": isp_s})
+        self._validate(draft)
+        self._draft = draft
         return {
             "thruster_name": thr_name,
             "tank_name": tnk_name,
@@ -713,56 +502,29 @@ class GmatSession:
             "fuel_mass_kg": fuel_mass_kg,
         }
 
-    # Thrust direction expressed in the local VNB frame
-    # (Velocity/Normal/Binormal) -> (Element1, Element2, Element3).
-    _FINITE_BURN_DIRECTIONS = {
-        "prograde": (1.0, 0.0, 0.0),
-        "retrograde": (-1.0, 0.0, 0.0),
-        "normal": (0.0, 1.0, 0.0),
-        "antinormal": (0.0, -1.0, 0.0),
-    }
-
     def apply_finite_burn(self, propagator_name: str, duration_sec: float,
                           direction: str = "prograde",
                           thruster_name: str = None,
                           segment_sec: float = None) -> dict:
         """
         Applies a finite-burn maneuver (continuous thrust) for duration_sec,
-        discretizing the thrust into small impulses.
-
-        Approach: the duration is split into segments; on each segment we
-        propagate half the step, apply the equivalent impulse
-        (dv = thrust/mass · dt) via the proven ImpulsiveBurn mechanism, then
-        propagate the other half (symmetric splitting, order 2). Mass and
-        propellant consumption are tracked on the Python side (mdot = F/(Isp·g0)).
-
-        Args:
-            direction: "prograde" (default), "retrograde", "normal" or
-                "antinormal" (local VNB frame).
-            thruster_name: thruster to use (default: the spacecraft's only
-                thruster, created via create_thruster).
-            segment_sec: duration of a segment (default: ~ duration/20, capped
-                by the propagator step).
+        integrated by GMAT (BeginFiniteBurn/EndFiniteBurn). The burn stops
+        early if the tank runs dry. segment_sec is ignored (kept for
+        compatibility: the thrust is no longer discretized).
         """
-        if propagator_name not in self.propagators:
-            raise ValueError(f"No propagator named '{propagator_name}' in this session.")
+        entry = self._entry(propagator_name)
         if duration_sec <= 0:
             raise ValueError("duration_sec must be strictly positive.")
-        if direction not in self._FINITE_BURN_DIRECTIONS:
+        if direction not in _FINITE_BURN_DIRECTIONS:
             raise ValueError(
                 f"Direction '{direction}' unknown — expected one of "
-                f"{sorted(self._FINITE_BURN_DIRECTIONS)}."
+                f"{sorted(_FINITE_BURN_DIRECTIONS)}."
             )
-
-        entry = self.propagators[propagator_name]
         sat_name = entry["spacecraft_name"]
-        sat = self.spacecraft[sat_name]
-        gator = entry["gator"]
-
-        # Thruster selection.
+        owner = {t["name"]: sc["name"] for sc in self._draft["spacecraft"]
+                 for t in sc.get("thrusters", [])}
         if thruster_name is None:
-            candidates = [n for n, t in self.thrusters.items()
-                          if t["spacecraft_name"] == sat_name]
+            candidates = [n for n, s in owner.items() if s == sat_name]
             if not candidates:
                 raise ValueError(
                     f"No thruster for '{sat_name}' — call create_thruster() first."
@@ -773,176 +535,57 @@ class GmatSession:
                     f"among {candidates}."
                 )
             thruster_name = candidates[0]
-        elif thruster_name not in self.thrusters:
+        elif thruster_name not in owner:
             raise ValueError(f"No thruster named '{thruster_name}' in this session.")
-
-        thr = self.thrusters[thruster_name]
-        if thr["spacecraft_name"] != sat_name:
+        elif owner[thruster_name] != sat_name:
             raise ValueError(
-                f"The thruster '{thruster_name}' belongs to '{thr['spacecraft_name']}', "
+                f"The thruster '{thruster_name}' belongs to '{owner[thruster_name]}', "
                 f"not to '{sat_name}'."
             )
 
-        F = thr["thrust_n"]
-        isp = thr["isp_s"]
-        g0 = 9.80665
-        mdot = F / (isp * g0)
-
-        try:
-            dry_mass = float(sat.GetField("DryMass"))
-        except Exception:
-            dry_mass = 850.0
-        fuel = thr["fuel_remaining_kg"]
-        if fuel <= 0:
+        burn_name = self._burn_name(propagator_name, "finite_burn")
+        draft = copy.deepcopy(self._draft)
+        draft["sequence"].append({
+            "type": "finite_burn", "name": burn_name, "spacecraft": sat_name,
+            "thruster": thruster_name, "propagator": propagator_name,
+            "duration_s": duration_sec, "direction": direction})
+        mission = self._validate(draft)
+        plan = fuel_plan(mission)[-1]
+        if plan["effective_s"] == 0:
             raise ValueError(f"The tank of thruster '{thruster_name}' is empty.")
+        results = self._run(draft).results
+        self._draft = draft
 
-        # Number of segments.
-        default_seg = min(entry["step_size_sec"], duration_sec / 20.0)
-        seg = segment_sec or default_seg
-        seg = max(seg, 1e-6)
-        n_seg = max(1, int(math.ceil(duration_sec / seg)))
-        seg = duration_sec / n_seg
-
-        ux, uy, uz = self._FINITE_BURN_DIRECTIONS[direction]
-
-        # A single ImpulsiveBurn reused for all segments.
-        fb_count = sum(1 for t in entry.get("timeline", []) if t["type"] == "finite_burn")
-        burn_name = f"FiniteBurn_{propagator_name}_{fb_count + 1}"
-        burn = gmat.Construct("ImpulsiveBurn", f"_seg_{burn_name}")
-        burn.SetField("CoordinateSystem", "Local")
-        burn.SetField("Origin", "Earth")
-        burn.SetField("Axes", "VNB")
-        burn.SetSolarSystem(gmat.GetSolarSystem())
-        burn.SetSpacecraftToManeuver(sat)
-
-        base_elapsed = entry.get("total_propagated_sec", 0.0)
-        history = entry.setdefault("history", [])
-        if not history:
-            history.append({
-                "elapsed_sec": base_elapsed,
-                "cartesian": list(gator.GetState()),
-            })
-
-        dv_total = 0.0
-        fuel_used = 0.0
-        elapsed_local = 0.0
-        fuel_exhausted = False
-
-        for _ in range(n_seg):
-            dt = seg
-            dm = mdot * dt
-            if dm >= fuel:
-                # Last segment: only burn for as long as the propellant lasts.
-                dm = fuel
-                dt = fuel / mdot
-                fuel_exhausted = True
-            m_mid = dry_mass + fuel - dm / 2.0
-            dv_seg = (F / m_mid) * dt / 1000.0  # km/s
-
-            # Symmetric splitting: half-step / impulse / half-step.
-            gator.Step(dt / 2.0)
-
-            gator.UpdateSpaceObject()
-            burn.SetField("Element1", ux * dv_seg)
-            burn.SetField("Element2", uy * dv_seg)
-            burn.SetField("Element3", uz * dv_seg)
-            burn.Fire()
-            gator.UpdateFromSpaceObject()
-
-            gator.Step(dt / 2.0)
-
-            fuel -= dm
-            fuel_used += dm
-            dv_total += dv_seg
-            elapsed_local += dt
-            history.append({
-                "elapsed_sec": base_elapsed + elapsed_local,
-                "cartesian": list(gator.GetState()),
-            })
-            if fuel_exhausted:
-                break
-
-        thr["fuel_remaining_kg"] = fuel
-
-        keplerian = _cartesian_to_keplerian(gator.GetState())
-        entry["total_propagated_sec"] = base_elapsed + elapsed_local
-        entry["last_keplerian_state"] = keplerian
-        entry["last_cartesian_state"] = list(gator.GetState())
-        entry["last_state_source"] = "finite_burn"
-        entry.setdefault("timeline", []).append({
-            "type": "finite_burn",
-            "burn_name": burn_name,
-            "thruster_name": thruster_name,
-            "tank_name": thr["tank_name"],
-            "direction": direction,
-            "direction_vec": [ux, uy, uz],
-            "duration_sec": elapsed_local,
-            "thrust_n": F,
-            "isp_s": isp,
-            "at_elapsed_sec": base_elapsed,
-            "fuel_exhausted": fuel_exhausted,
-        })
-
+        thr = mission.spacecraft_named(sat_name).thruster(thruster_name)
+        final = results.final[sat_name]
+        fuel_used = plan["effective_s"] * thr.mass_flow_kg_s
+        m1 = final.total_mass_kg
+        # Ideal rocket equation, exact for constant thrust and Isp, with the
+        # g0 GMAT burns propellant with (thr.mass_flow_kg_s).
+        dv = thr.thrust_n / thr.mass_flow_kg_s * math.log((m1 + fuel_used) / m1) / 1000.0
+        self._record(entry, {
+            "type": "finite_burn", "burn_name": burn_name, "thruster_name": thruster_name,
+            "tank_name": thr.tank, "direction": direction, "duration_sec": plan["effective_s"],
+            "at_elapsed_sec": self._elapsed(sat_name),
+            "fuel_exhausted": plan["effective_s"] < duration_sec}, "finite_burn")
         result = {
             "name": sat_name,
             "burn_name": burn_name,
             "thruster_name": thruster_name,
             "direction": direction,
-            "duration_sec": elapsed_local,
-            "delta_v_total_km_s": dv_total,
+            "duration_sec": plan["effective_s"],
+            "delta_v_total_km_s": dv,
             "fuel_used_kg": fuel_used,
-            "fuel_remaining_kg": fuel,
-            "final_mass_kg": dry_mass + fuel,
-            "n_segments": n_seg,
-            **keplerian,
+            "fuel_remaining_kg": final.fuel_kg[thr.tank],
+            "final_mass_kg": m1,
+            **cartesian_to_keplerian(_cartesian(final)),
         }
-        if fuel_exhausted:
+        if plan["effective_s"] < duration_sec:
             result["warning"] = (
                 "Tank exhausted before the end of the requested duration — "
                 "burn interrupted."
             )
         return result
-
-    def _snapshot_state(self, entry: dict) -> dict:
-        """
-        Captures the current state of a propagator (gator's cartesian vector,
-        elapsed time) so it can be returned to after a targeting shot.
-        """
-        gator = entry["gator"]
-        return {
-            "cartesian": list(gator.GetState()),
-            "total_propagated_sec": entry.get("total_propagated_sec", 0.0),
-        }
-
-    def _restore_state(self, entry: dict, snap: dict) -> None:
-        """
-        Restores a state captured by _snapshot_state: rewrites the cartesian
-        vector into the spacecraft then pushes it back to the propagator.
-        Uses the same mechanism as the post-burn (UpdateFromSpaceObject) —
-        crucially NOT gmat.Initialize(), which would invalidate the gator handle.
-
-        Assumed limitation: the internal GMAT epoch is not rolled back; with no
-        notable effect over a few targeting iterations for quasi-stationary
-        forces.
-        """
-        sat = self.spacecraft[entry["spacecraft_name"]]
-        x, y, z, vx, vy, vz = snap["cartesian"]
-        sat.SetField("DisplayStateType", "Cartesian")
-        sat.SetField("X", x)
-        sat.SetField("Y", y)
-        sat.SetField("Z", z)
-        sat.SetField("VX", vx)
-        sat.SetField("VY", vy)
-        sat.SetField("VZ", vz)
-        entry["gator"].UpdateFromSpaceObject()
-        entry["total_propagated_sec"] = snap["total_propagated_sec"]
-
-    _TARGET_GOALS = {
-        "apoapsis_radius_km", "periapsis_radius_km",
-        "apoapsis_altitude_km", "periapsis_altitude_km",
-        "sma_km", "ecc", "period_sec",
-    }
-    _TARGET_CONTROL_AXIS = {"prograde": 1, "normal": 2, "binormal": 3}
 
     def target_maneuver(self, propagator_name: str, goal_type: str,
                         goal_value: float, control: str = "prograde",
@@ -950,240 +593,105 @@ class GmatSession:
                         tolerance: float = 1e-3,
                         max_iterations: int = 60) -> dict:
         """
-        In-house differential corrector (shooting + secant method): searches
-        for the delta-v that drives a final orbital quantity to a target value,
-        then applies the converged maneuver.
-
-        The targeting iterates "dry" (snapshot/restore of the state, no effect
-        on the history or the timeline); only the converged burn is actually
-        applied at the end, like an ordinary ImpulsiveBurn.
-
-        Args:
-            goal_type: target quantity — "apoapsis_radius_km",
-                "periapsis_radius_km", "apoapsis_altitude_km",
-                "periapsis_altitude_km", "sma_km", "ecc" or "period_sec".
-            goal_value: target value (km, dimensionless or s depending on goal_type).
-            control: delta-v control axis — "prograde" (default),
-                "normal" or "binormal" (VNB frame).
-            initial_guess_km_s: first delta-v trial (km/s).
-            tolerance: tolerance on the residual (same unit as goal_value).
-            max_iterations: maximum number of iterations.
+        GMAT differential corrector (Target/Vary/Achieve): searches for the
+        delta-v along one VNB axis that drives an orbital quantity, right
+        after the burn, to a target value. The converged burn stays in the
+        mission (and in the exported script) as a Target sequence.
         """
-        if propagator_name not in self.propagators:
-            raise ValueError(f"No propagator named '{propagator_name}' in this session.")
-        if goal_type not in self._TARGET_GOALS:
+        entry = self._entry(propagator_name)
+        if goal_type not in _TARGET_GOALS:
             raise ValueError(
-                f"goal_type '{goal_type}' unknown — expected one of {sorted(self._TARGET_GOALS)}."
+                f"goal_type '{goal_type}' unknown — expected one of {sorted(_TARGET_GOALS)}."
             )
-        if control not in self._TARGET_CONTROL_AXIS:
+        if control not in _TARGET_CONTROL_AXIS:
             raise ValueError(
                 f"control '{control}' unknown — expected one of "
-                f"{sorted(self._TARGET_CONTROL_AXIS)}."
+                f"{sorted(_TARGET_CONTROL_AXIS)}."
             )
-
-        entry = self.propagators[propagator_name]
         sat_name = entry["spacecraft_name"]
-        sat = self.spacecraft[sat_name]
-        gator = entry["gator"]
-        mu = EARTH_MU_KM3_S2
-        axis = self._TARGET_CONTROL_AXIS[control]
-
-        # Finite sentinel (rather than an inf) for quantities undefined on an
-        # escape orbit: apoapsis and period "go to infinity" as the escape
-        # velocity is approached. Returning a large finite value cleanly backs
-        # off the root finder instead of breaking its arithmetic.
-        BIG = 1e15
-
-        def measure(kep):
-            sma = kep["sma_km"]
-            ecc = kep["ecc"]
-            if goal_type == "sma_km":
-                return sma
-            if goal_type == "ecc":
-                return ecc
-            if goal_type == "period_sec":
-                if sma <= 0:
-                    return BIG  # escape orbit: period undefined
-                return 2 * math.pi * math.sqrt(sma**3 / mu)
-            ra = sma * (1 + ecc)
-            rp = sma * (1 - ecc)
-            if goal_type == "apoapsis_radius_km":
-                return BIG if sma <= 0 else ra
-            if goal_type == "periapsis_radius_km":
-                return rp
-            if goal_type == "apoapsis_altitude_km":
-                return BIG if sma <= 0 else ra - EARTH_RADIUS_KM
-            return rp - EARTH_RADIUS_KM  # periapsis_altitude_km
-
-        # Snapshot of the starting state (the gator must be synchronized).
-        gator.UpdateSpaceObject()
-        snap = self._snapshot_state(entry)
-
-        burn = gmat.Construct("ImpulsiveBurn", f"_target_{propagator_name}")
-        burn.SetField("CoordinateSystem", "Local")
-        burn.SetField("Origin", "Earth")
-        burn.SetField("Axes", "VNB")
-        burn.SetSolarSystem(gmat.GetSolarSystem())
-        burn.SetSpacecraftToManeuver(sat)
-
-        def trial(dv):
-            self._restore_state(entry, snap)
-            gator.UpdateSpaceObject()
-            burn.SetField("Element1", dv if axis == 1 else 0.0)
-            burn.SetField("Element2", dv if axis == 2 else 0.0)
-            burn.SetField("Element3", dv if axis == 3 else 0.0)
-            burn.Fire()
-            gator.UpdateFromSpaceObject()
-            kep = _cartesian_to_keplerian(gator.GetState())
-            return measure(kep) - goal_value
-
-        # --- Bracketing a root, then false position (Illinois) ---
-        # The targeted quantity is generally monotonic in the delta-v over the
-        # bound domain; we look for an interval [a, b] where the residual
-        # changes sign, starting from dv=0 and expanding from initial_guess.
-        a = 0.0
-        fa = trial(a)
-        best_res = abs(fa)
-        best_dv = a
-        converged = False
-        iterations = 0
-
-        guess = initial_guess_km_s if abs(initial_guess_km_s) > 1e-12 else 0.1
-        grow = 0
-        # Expand in the guess direction first, then in the opposite one
-        # (e.g. lowering an apoapsis needs a negative prograde delta-v).
-        for b in (guess, -guess):
-            fb = trial(b)
-            if abs(fb) < best_res:
-                best_res, best_dv = abs(fb), b
-            # Beyond 50 km/s the delta-v is unreasonable: give up the expansion.
-            while fa * fb > 0 and abs(b) <= 50.0:
-                b *= 1.6
-                fb = trial(b)
-                grow += 1
-                if abs(fb) < best_res:
-                    best_res, best_dv = abs(fb), b
-            if fa * fb <= 0:
-                break
-
-        if fa * fb > 0:
-            iterations = grow
-        else:
-            # Bisection: we rely only on the SIGN of the residual (not its
-            # magnitude), which stays robust even when a bound falls into the
-            # escape regime ("infinite" residual). Convergence if the residual
-            # drops below the tolerance, OR if the delta-v interval becomes
-            # negligible — in which case we hold the best possible solution
-            # even for a very sensitive target (e.g. GEO apoapsis, where 1 m of
-            # tolerance would represent a delta-v precision beyond numerical
-            # reach).
-            lo, flo = a, fa
-            hi = b
-            for iterations in range(1, max_iterations + 1):
-                m = 0.5 * (lo + hi)
-                fm = trial(m)
-                if abs(fm) < best_res:
-                    best_res, best_dv = abs(fm), m
-                if abs(fm) < tolerance:
-                    converged = True
-                    best_dv, best_res = m, abs(fm)
-                    break
-                if abs(hi - lo) < 1e-10 * (1 + abs(m)):
-                    converged = True
-                    best_dv, best_res = m, abs(fm)
-                    break
-                if flo * fm < 0:
-                    hi = m
-                else:
-                    lo, flo = m, fm
-
-        # Return to the starting state before applying (or not) the real burn.
-        self._restore_state(entry, snap)
-        gator.UpdateSpaceObject()
-
-        if not converged:
+        axis = _TARGET_CONTROL_AXIS[control]
+        burn_name = self._burn_name(propagator_name, "maneuver")
+        draft, results = self._try(lambda d: d["sequence"].append({
+            "type": "target", "max_iterations": max_iterations,
+            "body": [{"type": "impulsive_burn", "name": burn_name, "spacecraft": sat_name,
+                      "frame": "VNB", "delta_v_km_s": [0.0, 0.0, 0.0]}],
+            "vary": [{"burn": burn_name, "component": axis,
+                      "initial_km_s": initial_guess_km_s}],
+            "achieve": [{"spacecraft": sat_name, "quantity": goal_type,
+                         "value": goal_value, "tolerance": tolerance}]}))
+        target = results.targets[-1]
+        goal = target.goals[0]
+        dv = target.controls[f"{burn_name}.{axis}"]
+        if not target.converged:
             return {
                 "error": (
-                    f"Targeting did not converge after {iterations} iterations "
-                    f"(residual {best_res:.3e}). Best delta-v = {best_dv:.6f} km/s. "
-                    f"Try a different initial_guess_km_s or check that the target "
-                    f"is reachable with control '{control}'."
+                    f"Targeting did not converge in {max_iterations} iterations "
+                    f"(residual {goal.reached - goal_value:.3e}). Last delta-v = {dv:.6f} "
+                    f"km/s. Try a different initial_guess_km_s or check that the target "
+                    f"is reachable with control '{control}'. Nothing was applied."
                 ),
                 "converged": False,
-                "iterations": iterations,
-                "best_delta_v_km_s": best_dv,
-                "best_residual": best_res,
+                "best_delta_v_km_s": dv,
+                "best_residual": abs(goal.reached - goal_value),
             }
-
-        # Actual application of the converged burn (clean timeline + history).
+        self._draft = draft
         dv_components = [0.0, 0.0, 0.0]
-        dv_components[axis - 1] = best_dv
-        burn_result = self.apply_impulsive_burn(
-            propagator_name, dv_components[0], dv_components[1],
-            dv_components[2], frame="VNB",
-        )
-        achieved = measure(burn_result)
-
+        dv_components[axis - 1] = dv
+        self._record(entry, {"type": "maneuver", "burn_name": burn_name, "frame": "VNB",
+                             "delta_v_km_s": dv_components,
+                             "at_elapsed_sec": self._elapsed(sat_name)}, "maneuvered")
         return {
             "name": sat_name,
             "converged": True,
-            "iterations": iterations,
             "goal_type": goal_type,
             "goal_value": goal_value,
-            "achieved_value": achieved,
-            "residual": achieved - goal_value,
-            "delta_v_km_s": best_dv,
+            "achieved_value": goal.reached,
+            "residual": goal.reached - goal_value,
+            "delta_v_km_s": dv,
             "control": control,
-            "burn_name": burn_result["burn_name"],
-            "sma_km": burn_result["sma_km"],
-            "ecc": burn_result["ecc"],
-            "inc_deg": burn_result["inc_deg"],
-            "raan_deg": burn_result["raan_deg"],
-            "aop_deg": burn_result["aop_deg"],
-            "ta_deg": burn_result["ta_deg"],
+            "burn_name": burn_name,
+            **_elements(results.final[sat_name]),
         }
+
+    # --- Analysis -------------------------------------------------------------------
 
     def time_to_apsis(self, propagator_name: str, apsis: str = "periapsis") -> dict:
         """
         Time remaining until the next periapsis/apoapsis/node from the
-        propagator's current state (two-body Keplerian resolution).
+        spacecraft's current state (two-body Keplerian resolution).
         """
-        if propagator_name not in self.propagators:
-            raise ValueError(f"No propagator named '{propagator_name}' in this session.")
-        entry = self.propagators[propagator_name]
-        gator = entry["gator"]
-        gator.UpdateSpaceObject()
-        return {"propagator_name": propagator_name,
-                **time_to_event(gator.GetState(), apsis)}
+        sat_name = self._entry(propagator_name)["spacecraft_name"]
+        final = self._results().final[sat_name]
+        return {"propagator_name": propagator_name, **time_to_event(_cartesian(final), apsis)}
 
     def get_history(self, propagator_name: str) -> list:
         """
-        Returns the sampled state history (one point per Step() of
-        propagate(), plus one post-burn point per maneuver), enriched with
-        derived quantities: altitude, scalar speed, Keplerian elements.
+        Returns the sampled state history of the propagator's spacecraft
+        (one point per integrator step, at most step_size_sec apart),
+        enriched with derived quantities: altitude, scalar speed, Keplerian
+        elements.
         """
-        if propagator_name not in self.propagators:
-            raise ValueError(f"No propagator named '{propagator_name}' in this session.")
-
-        entry = self.propagators[propagator_name]
-        history = entry.get("history", [])
-        if not history:
+        entry = self._entry(propagator_name)
+        sat_name = entry["spacecraft_name"]
+        report = self._results().reports.get(f"{HISTORY_PREFIX}{sat_name}") \
+            if entry["timeline"] else None
+        if report is None:
             raise ValueError(
                 f"No history for '{propagator_name}' — call propagate() first."
             )
-
+        cols = report.columns
+        jd0 = epoch_to_jd(self._epochs[sat_name])
         samples = []
-        for point in history:
-            rx, ry, rz, vx, vy, vz = point["cartesian"]
-            r = math.sqrt(rx**2 + ry**2 + rz**2)
-            v = math.sqrt(vx**2 + vy**2 + vz**2)
+        for i, epoch in enumerate(cols["epoch_utc"]):
+            state = [cols[c][i] for c in HISTORY_FIELDS[1:]]
+            r = math.sqrt(sum(x * x for x in state[:3]))
             samples.append({
-                "elapsed_sec": point["elapsed_sec"],
-                "position_km": [rx, ry, rz],
-                "velocity_km_s": [vx, vy, vz],
+                "elapsed_sec": round((epoch_to_jd(epoch) - jd0) * 86400.0, 3),
+                "position_km": state[:3],
+                "velocity_km_s": state[3:],
                 "altitude_km": r - EARTH_RADIUS_KM,
-                "speed_km_s": v,
-                **_cartesian_to_keplerian(point["cartesian"]),
+                "speed_km_s": math.sqrt(sum(v * v for v in state[3:])),
+                **cartesian_to_keplerian(state),
             })
         return samples
 
@@ -1194,71 +702,38 @@ class GmatSession:
 
         Assumed approximation: uniform rotation at the sidereal rate from the
         GMST of the creation epoch (no nutation or polar motion, geocentric
-        and not geodetic latitude) — consistent with the project's 2-body
-        model, error ~ tenths of a degree.
+        and not geodetic latitude), error ~ tenths of a degree.
         """
-        if propagator_name not in self.propagators:
-            raise ValueError(f"No propagator named '{propagator_name}' in this session.")
-
-        entry = self.propagators[propagator_name]
-        history = entry.get("history", [])
-        if not history:
-            raise ValueError(
-                f"No history for '{propagator_name}' — call propagate() first."
-            )
-
-        sat_name = entry["spacecraft_name"]
-        epoch = self.spacecraft_creation_state[sat_name]["epoch"]
-        gmst0 = _gmst_rad(_epoch_to_jd(epoch))
-
+        samples = self.get_history(propagator_name)
+        sat_name = self.propagators[propagator_name]["spacecraft_name"]
+        gmst0 = gmst_rad(epoch_to_jd(self._epochs[sat_name]))
         track = []
-        for point in history:
-            theta = gmst0 + EARTH_ROTATION_RAD_S * point["elapsed_sec"]
-            lat, lon = subpoint(point["cartesian"], theta)
-            track.append({
-                "elapsed_sec": point["elapsed_sec"],
-                "lat_deg": lat,
-                "lon_deg": lon,
-            })
+        for s in samples:
+            theta = gmst0 + EARTH_ROTATION_RAD_S * s["elapsed_sec"]
+            lat, lon = subpoint(s["position_km"], theta)
+            track.append({"elapsed_sec": s["elapsed_sec"], "lat_deg": lat, "lon_deg": lon})
         return track
 
     def get_report(self) -> dict:
-        # Sync the spacecraft objects so that "epoch" is the CURRENT epoch.
-        for entry in self.propagators.values():
-            entry["gator"].UpdateSpaceObject()
+        results = self._results()
         satellites_report = []
-        for name, sat in self.spacecraft.items():
-            latest_state = None
-            latest_source = None
+        for name in self.list_spacecraft():
+            final = results.final[name]
+            source = None
             for entry in self.propagators.values():
-                if entry["spacecraft_name"] == name and "last_keplerian_state" in entry:
-                    latest_state = entry["last_keplerian_state"]
-                    latest_source = entry.get("last_state_source", "propagated")
-
-            if latest_state:
-                satellites_report.append({
-                    "name": name,
-                    "epoch": sat.GetField("Epoch"),
-                    "source": latest_source,
-                    **latest_state,
-                })
+                if entry["spacecraft_name"] == name and entry["timeline"]:
+                    source = entry["last_state_source"]
+            if source:
+                state = cartesian_to_keplerian(_cartesian(final))
             else:
-                satellites_report.append({
-                    "name": name,
-                    "epoch": sat.GetField("Epoch"),
-                    "source": "creation",
-                    "sma_km": float(sat.GetField("SMA")),
-                    "ecc": float(sat.GetField("ECC")),
-                    "inc_deg": float(sat.GetField("INC")),
-                    "raan_deg": _wrap360(float(sat.GetField("RAAN"))),
-                    "aop_deg": _wrap360(float(sat.GetField("AOP"))),
-                    "ta_deg": _wrap360(float(sat.GetField("TA"))),
-                })
+                source, state = "creation", _elements(final)
+            satellites_report.append({"name": name, "epoch": final.epoch_utc,
+                                      "source": source, **state})
 
         propagators_report = []
         for prop_name, entry in self.propagators.items():
             maneuvers = []
-            for t in entry.get("timeline", []):
+            for t in entry["timeline"]:
                 if t["type"] == "maneuver":
                     maneuvers.append({"burn_name": t["burn_name"], "frame": t["frame"],
                                       "delta_v_km_s": t["delta_v_km_s"]})
@@ -1270,7 +745,7 @@ class GmatSession:
                 "propagator_name": prop_name,
                 "spacecraft_name": entry["spacecraft_name"],
                 "step_size_sec": entry["step_size_sec"],
-                "total_propagated_sec": entry.get("total_propagated_sec", 0.0),
+                "total_propagated_sec": entry["total_propagated_sec"],
                 "maneuvers": maneuvers,
             })
 
@@ -1281,313 +756,62 @@ class GmatSession:
             "propagator_count": len(propagators_report),
         }
 
+    # --- Exports --------------------------------------------------------------------
+
+    def get_mission_spec(self) -> str:
+        """The current Mission Spec as JSON (what export_script compiles)."""
+        return dump_mission(self.mission())
+
     def export_script(self, filename: str) -> dict:
         """
-        Generates a GMAT .script file from the current session state
-        (created spacecraft + propagators). Designed to be opened directly
-        in desktop GMAT (GUI).
-
-        Note: the API's SaveScript() was tested and does not work here
-        -- it does not capture objects created via gmat.Construct(), so we
-        rebuild the .script syntax ourselves.
+        Writes the GMAT .script of the current mission: the very script the
+        runs execute (minus the internal history reports), openable in
+        desktop GMAT. Output files it writes land next to it.
         """
-        if not self.spacecraft:
-            raise ValueError("No spacecraft in the session, nothing to export.")
-
-        lines = []
-        lines.append("% GMAT script generated automatically by gmat-mcp")
-        lines.append("% Generated via export_script() -- Phase 3")
-        lines.append("")
-
-        for name in self.spacecraft:
-            # IMPORTANT: we declare the spacecraft in its CREATION state, not
-            # its final state (last_keplerian_state) -- the Propagate/Maneuver
-            # timeline below is what is meant to evolve the state from that
-            # starting point. Using the final state here would replay the
-            # entire mission on top of an already-arrived spacecraft (bug found
-            # in practice while testing the export of a Hohmann transfer,
-            # cf. Phase 5: the LEO departure orbit ended up declared as the GEO
-            # arrival orbit).
-            creation = self.spacecraft_creation_state[name]
-
-            lines.append(f"Create Spacecraft {name};")
-            lines.append(f"{name}.DateFormat = UTCGregorian;")
-            lines.append(f"{name}.Epoch = '{creation['epoch']}';")
-            lines.append(f"{name}.CoordinateSystem = EarthMJ2000Eq;")
-            lines.append(f"{name}.DisplayStateType = Keplerian;")
-            lines.append(f"{name}.SMA = {creation['sma_km']};")
-            lines.append(f"{name}.ECC = {creation['ecc']};")
-            lines.append(f"{name}.INC = {creation['inc_deg']};")
-            lines.append(f"{name}.RAAN = {creation['raan_deg']};")
-            lines.append(f"{name}.AOP = {creation['aop_deg']};")
-            lines.append(f"{name}.TA = {creation['ta_deg']};")
-            lines.append("")
-
-        for prop_name, entry in self.propagators.items():
-            sat_name = entry["spacecraft_name"]
-            fm_name = f"FM_{sat_name}"
-            fc = entry.get("force_config", {})
-
-            # Spacecraft physical properties (declared here, before the
-            # mission sequence — GMAT accepts them at this level).
-            if fc.get("enable_drag") or fc.get("enable_srp"):
-                lines.append(f"{sat_name}.DryMass = {fc['dry_mass_kg']};")
-            if fc.get("enable_drag"):
-                lines.append(f"{sat_name}.Cd = {fc['cd']};")
-                lines.append(f"{sat_name}.DragArea = {fc['drag_area_m2']};")
-            if fc.get("enable_srp"):
-                lines.append(f"{sat_name}.Cr = {fc['cr']};")
-                lines.append(f"{sat_name}.SRPArea = {fc['srp_area_m2']};")
-            if fc.get("enable_drag") or fc.get("enable_srp"):
-                lines.append("")
-
-            lines.append(f"Create ForceModel {fm_name};")
-            lines.append(f"{fm_name}.CentralBody = Earth;")
-
-            # Gravity: harmonics or point-mass, + third-bodies.
-            # Harmonics and drag both hang off Earth as a *primary* body: GMAT
-            # rejects them otherwise (it only went unnoticed while no third
-            # body was listed). A primary body of degree 0 is a point mass.
-            third = list(fc.get("third_bodies", []))
-            if fc.get("gravity_degree", 0) > 0 or fc.get("enable_drag"):
-                lines.append(f"{fm_name}.PrimaryBodies = {{Earth}};")
-                if third:
-                    lines.append(f"{fm_name}.PointMasses = {{{', '.join(third)}}};")
-                lines.append(f"{fm_name}.GravityField.Earth.Degree = {fc.get('gravity_degree', 0)};")
-                lines.append(f"{fm_name}.GravityField.Earth.Order = {fc.get('gravity_order') or 0};")
-                if fc.get("gravity_degree", 0) > 0:
-                    lines.append(
-                        f"{fm_name}.GravityField.Earth.PotentialFile = "
-                        f"'{fc['gravity_file']}';"
-                    )
-            else:
-                lines.append(f"{fm_name}.PointMasses = {{{', '.join(['Earth'] + third)}}};")
-
-            if fc.get("enable_drag"):
-                lines.append(f"{fm_name}.Drag.AtmosphereModel = {fc['atmosphere_model']};")
-                lines.append(f"{fm_name}.Drag.HistoricWeatherSource = 'ConstantFluxAndGeoMag';")
-                lines.append(f"{fm_name}.Drag.PredictedWeatherSource = 'ConstantFluxAndGeoMag';")
-                lines.append(f"{fm_name}.Drag.F107 = 150;")
-                lines.append(f"{fm_name}.Drag.F107A = 150;")
-                lines.append(f"{fm_name}.Drag.MagneticIndex = 3;")
-            if fc.get("enable_srp"):
-                lines.append(f"{fm_name}.SRP = On;")
-            lines.append("")
-            lines.append(f"Create Propagator {prop_name};")
-            lines.append(f"{prop_name}.FM = {fm_name};")
-            lines.append(f"{prop_name}.Type = PrinceDormand78;")
-            lines.append(f"{prop_name}.InitialStepSize = {entry['step_size_sec']};")
-            lines.append(f"{prop_name}.Accuracy = 1e-12;")
-            lines.append(f"{prop_name}.MinStep = 0.0;")
-            lines.append("")
-
-            # One maneuver per distinct burn in the timeline (see Phase 5) --
-            # same frame and components as those applied via apply_impulsive_burn().
-            for t in entry.get("timeline", []):
-                if t["type"] != "maneuver":
-                    continue
-                burn_name = t["burn_name"]
-                dv1, dv2, dv3 = t["delta_v_km_s"]
-                lines.append(f"Create ImpulsiveBurn {burn_name};")
-                if t["frame"] == "Inertial":
-                    lines.append(f"{burn_name}.CoordinateSystem = EarthMJ2000Eq;")
-                else:
-                    lines.append(f"{burn_name}.CoordinateSystem = Local;")
-                    lines.append(f"{burn_name}.Origin = Earth;")
-                    lines.append(f"{burn_name}.Axes = {t['frame']};")
-                lines.append(f"{burn_name}.Element1 = {dv1};")
-                lines.append(f"{burn_name}.Element2 = {dv2};")
-                lines.append(f"{burn_name}.Element3 = {dv3};")
-                lines.append("")
-
-            # Finite-burn maneuvers: a thruster + FiniteBurn per burn
-            # (direction fixed on the thruster in the VNB frame), all drawing
-            # from the ONE tank of the declared thruster -- a tank per burn
-            # would load the full initial propellant several times.
-            # Note: API-side dynamics discretized into impulses -> the result
-            # replayed here in GMAT may differ by ~0.1 % (thrust arc).
-            fb_list = [t for t in entry.get("timeline", []) if t["type"] == "finite_burn"]
-            if fb_list:
-                # A burn that emptied the tank ends exactly at zero fuel: GMAT
-                # aborts the run on the tiny negative overshoot without this.
-                drained = {t["tank_name"] for t in fb_list if t.get("fuel_exhausted")}
-                tank_names, thr_names = [], []
-                for i, t in enumerate(fb_list, 1):
-                    tk = t["tank_name"]
-                    th = f"{t['thruster_name']}_{i}"
-                    thr_names.append(th)
-                    if tk not in tank_names:
-                        tank_names.append(tk)
-                        init_fuel = self.thrusters.get(t["thruster_name"], {}).get(
-                            "fuel_mass_kg", 0.0)
-                        lines.append(f"Create ChemicalTank {tk};")
-                        lines.append(f"{tk}.FuelMass = {init_fuel};")
-                        if tk in drained:
-                            lines.append(f"{tk}.AllowNegativeFuelMass = true;")
-                    dx, dy, dz = t["direction_vec"]
-                    lines.append(f"Create ChemicalThruster {th};")
-                    lines.append(f"{th}.C1 = {t['thrust_n']};")
-                    lines.append(f"{th}.K1 = {t['isp_s']};")
-                    lines.append(f"{th}.DecrementMass = true;")
-                    lines.append(f"{th}.Tank = {{{tk}}};")
-                    lines.append(f"{th}.CoordinateSystem = Local;")
-                    lines.append(f"{th}.Origin = Earth;")
-                    lines.append(f"{th}.Axes = VNB;")
-                    lines.append(f"{th}.ThrustDirection1 = {dx};")
-                    lines.append(f"{th}.ThrustDirection2 = {dy};")
-                    lines.append(f"{th}.ThrustDirection3 = {dz};")
-                    lines.append(f"Create FiniteBurn {t['burn_name']};")
-                    lines.append(f"{t['burn_name']}.Thrusters = {{{th}}};")
-                    lines.append("")
-                lines.append(f"{sat_name}.Tanks = {{{', '.join(tank_names)}}};")
-                lines.append(f"{sat_name}.Thrusters = {{{', '.join(thr_names)}}};")
-                lines.append("")
-
-        lines.append("BeginMissionSequence;")
-        for prop_name, entry in self.propagators.items():
-            sat_name = entry["spacecraft_name"]
-            # Replays the timeline (propagations + maneuvers) in real
-            # chronological order, rather than a single global Propagate --
-            # necessary as soon as a maneuver has been inserted between two
-            # propagations (cf. Phase 5).
-            for t in entry.get("timeline", []):
-                if t["type"] == "propagate":
-                    lines.append(
-                        f"Propagate {prop_name}({sat_name}) "
-                        f"{{{sat_name}.ElapsedSecs = {t['duration_sec']}}};"
-                    )
-                elif t["type"] == "maneuver":
-                    lines.append(f"Maneuver '{t['burn_name']}' {t['burn_name']}({sat_name});")
-                elif t["type"] == "finite_burn":
-                    bn = t["burn_name"]
-                    lines.append(f"BeginFiniteBurn '{bn}' {bn}({sat_name});")
-                    lines.append(
-                        f"Propagate {prop_name}({sat_name}) "
-                        f"{{{sat_name}.ElapsedSecs = {t['duration_sec']}}};"
-                    )
-                    lines.append(f"EndFiniteBurn '{bn}' {bn}({sat_name});")
-
-        script_content = "\n".join(lines)
+        mission = self.mission()
+        compiled = compile_mission(mission)
         filename = self.resolve_path(filename)
-
-        with open(filename, "w") as f:
-            f.write(script_content)
-
+        with open(filename, "w", encoding="utf-8", newline="\n") as f:
+            f.write(compiled.script)
         return {
             "filename": filename,
-            "satellites_exported": list(self.spacecraft.keys()),
-            "propagators_exported": list(self.propagators.keys()),
+            "satellites_exported": self.list_spacecraft(),
+            "propagators_exported": list(self.propagators),
+            "spec_hash": compiled.spec_hash,
+            "warnings": compiled.warnings,
         }
-
 
     def export_python(self, filename: str) -> dict:
         """
-        Generates a standalone Python script that recreates the current
-        session via the load_gmat/gmatpy API — reconstructs the creation
-        state (not the propagation).
+        Writes a standalone Python script that replays the whole mission
+        through the GMAT API (load_gmat): it loads the compiled .script and
+        runs it, then prints the final semi-major axis of each spacecraft.
         """
-        if not self.spacecraft:
-            raise ValueError("No spacecraft in the session, nothing to export.")
-
-        lines = []
-        lines.append("# Python script generated automatically by gmat-mcp")
-        lines.append("# Reproduces the session via the load_gmat/gmatpy API")
-        lines.append("")
-        lines.append("import load_gmat")
-        lines.append("from load_gmat import gmat")
-        lines.append("")
-
-        for name, sat in self.spacecraft.items():
-            var = name.lower()
-            creation = self.spacecraft_creation_state[name]
-            lines.append(f"{var} = gmat.Construct('Spacecraft', '{name}')")
-            lines.append(f"{var}.SetField('DateFormat', 'UTCGregorian')")
-            lines.append(f"{var}.SetField('Epoch', '{creation['epoch']}')")
-            lines.append(f"{var}.SetField('CoordinateSystem', 'EarthMJ2000Eq')")
-            lines.append(f"{var}.SetField('DisplayStateType', 'Keplerian')")
-            lines.append(f"{var}.SetField('SMA', {creation['sma_km']})")
-            lines.append(f"{var}.SetField('ECC', {creation['ecc']})")
-            lines.append(f"{var}.SetField('INC', {creation['inc_deg']})")
-            lines.append(f"{var}.SetField('RAAN', {creation['raan_deg']})")
-            lines.append(f"{var}.SetField('AOP', {creation['aop_deg']})")
-            lines.append(f"{var}.SetField('TA', {creation['ta_deg']})")
-
-            # Physical properties if a propagator with drag/SRP uses them.
-            for entry in self.propagators.values():
-                if entry["spacecraft_name"] != name:
-                    continue
-                fc = entry.get("force_config", {})
-                if fc.get("enable_drag") or fc.get("enable_srp"):
-                    lines.append(f"{var}.SetField('DryMass', {fc['dry_mass_kg']})")
-                if fc.get("enable_drag"):
-                    lines.append(f"{var}.SetField('Cd', {fc['cd']})")
-                    lines.append(f"{var}.SetField('DragArea', {fc['drag_area_m2']})")
-                if fc.get("enable_srp"):
-                    lines.append(f"{var}.SetField('Cr', {fc['cr']})")
-                    lines.append(f"{var}.SetField('SRPArea', {fc['srp_area_m2']})")
-                break
-            lines.append("")
-
-        # Reconstruction of the force models + propagators.
-        for prop_name, entry in self.propagators.items():
-            sat_name = entry["spacecraft_name"]
-            fc = entry.get("force_config", {})
-            fm_var = f"fm_{sat_name.lower()}"
-            lines.append(f"{fm_var} = gmat.Construct('ForceModel', 'FM_{sat_name}')")
-            lines.append(f"{fm_var}.SetField('CentralBody', 'Earth')")
-            if fc.get("gravity_degree", 0) > 0:
-                cof, _ = self._GRAVITY_FILES[fc["gravity_file"]]
-                lines.append(f"_grav = gmat.Construct('GravityField')")
-                lines.append(f"_grav.SetField('BodyName', 'Earth')")
-                lines.append(f"_grav.SetField('Degree', {fc['gravity_degree']})")
-                lines.append(f"_grav.SetField('Order', {fc['gravity_order']})")
-                lines.append(f"_grav.SetField('PotentialFile', '{cof}')")
-                lines.append(f"{fm_var}.AddForce(_grav)")
-            else:
-                lines.append(f"_pm = gmat.Construct('PointMassForce')")
-                lines.append(f"_pm.SetField('BodyName', 'Earth')")
-                lines.append(f"{fm_var}.AddForce(_pm)")
-            for body in fc.get("third_bodies", []):
-                lines.append(f"_tb = gmat.Construct('PointMassForce')")
-                lines.append(f"_tb.SetField('BodyName', '{body}')")
-                lines.append(f"{fm_var}.AddForce(_tb)")
-            if fc.get("enable_drag"):
-                lines.append(f"_drag = gmat.Construct('DragForce')")
-                lines.append(f"_drag.SetField('AtmosphereModel', '{fc['atmosphere_model']}')")
-                lines.append(f"_atmos = gmat.Construct('{fc['atmosphere_model']}')")
-                lines.append(f"_drag.SetReference(_atmos)")
-                lines.append(f"{fm_var}.AddForce(_drag)")
-            if fc.get("enable_srp"):
-                lines.append(f"_srp = gmat.Construct('SolarRadiationPressure')")
-                lines.append(f"_srp.SetField('SRPModel', 'Spherical')")
-                lines.append(f"{fm_var}.AddForce(_srp)")
-            lines.append(
-                f"{prop_name.lower()} = gmat.Construct('Propagator', '{prop_name}')"
-            )
-            lines.append(
-                f"_integ = gmat.Construct('PrinceDormand78', 'Integ_{sat_name}')"
-            )
-            lines.append(f"{prop_name.lower()}.SetReference(_integ)")
-            lines.append(f"{prop_name.lower()}.SetReference({fm_var})")
-            lines.append(
-                f"{prop_name.lower()}.SetField('InitialStepSize', {entry['step_size_sec']})"
-            )
-            lines.append(f"{prop_name.lower()}.SetField('Accuracy', 1e-12)")
-            lines.append("")
-
-        lines.append("gmat.Initialize()")
-        lines.append("")
-        lines.append("print('Session reconstructed successfully')")
-
-        script_content = "\n".join(lines)
+        script = compile_mission(self.mission()).script
+        if '"""' in script:   # cannot happen with the compiler's output
+            raise ValueError("The compiled script cannot be embedded in Python.")
+        sats = self.list_spacecraft()
+        content = (
+            "# Python script generated automatically by gmat-mcp\n"
+            "# Replays the mission with the GMAT API (load_gmat / gmatpy).\n"
+            "import os\n"
+            "import tempfile\n\n"
+            "import load_gmat  # noqa: F401  (runs the GMAT bootstrap)\n"
+            "from load_gmat import gmat\n\n"
+            f'SCRIPT = r"""{script}"""\n\n'
+            'path = os.path.join(tempfile.mkdtemp(), "mission.script")\n'
+            'with open(path, "w") as f:\n'
+            "    f.write(SCRIPT)\n"
+            "if not (gmat.LoadScript(path) and gmat.RunScript()):\n"
+            '    raise SystemExit("GMAT could not run the mission")\n'
+            f"for sat in {sats!r}:\n"
+            '    print(sat, "SMA =", gmat.GetRuntimeObject(sat).GetField("SMA"), "km")\n'
+        )
         filename = self.resolve_path(filename)
+        with open(filename, "w", encoding="utf-8", newline="\n") as f:
+            f.write(content)
+        return {"filename": filename, "satellites_exported": sats}
 
-        with open(filename, "w") as f:
-            f.write(script_content)
 
-        return {
-            "filename": filename,
-            "satellites_exported": list(self.spacecraft.keys()),
-        }
 # Single instance shared across the whole server (singleton).
 session = GmatSession()

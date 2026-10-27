@@ -3,7 +3,9 @@
 ⚠️ Note: This project is currently under development.
 
 MCP (Model Context Protocol) server that lets Claude drive GMAT (General Mission
-Analysis Tool, NASA) to build and analyze space missions.
+Analysis Tool, NASA) to build and analyze space missions. The tools build a
+declarative Mission Spec; every state they return comes from that mission,
+compiled to a GMAT script and run in an isolated worker process.
 
 
 
@@ -59,8 +61,8 @@ gmat-mcp-env\Scripts\python.exe -m pip install pytest
 gmat-mcp-env\Scripts\python.exe -m pytest              # all tests
 gmat-mcp-env\Scripts\python.exe -m pytest -m "not gmat" # pure-Python only
 ```
-Tests marked `gmat` need a working GMAT install; each runs in its own
-process (the GMAT engine is global and a crash would take the whole run down).
+Tests marked `gmat` need a working GMAT install; GMAT always runs in a worker
+process, so a crash fails one run, not the test session.
 
 
 ## Linux worker (Docker)
@@ -93,8 +95,10 @@ Checked against the Windows install on the same scripts: identical to ~1e-9
   `python -m core.runner spec.json --job-dir <new folder>`
 - `core/results/` — typed results read from a job folder through the compiler's manifest
   (final states, targets and their convergence, reports, OEM ephemerides)
-- `gmat_session.py` — wrapper around the GMAT API
-- `server.py` — MCP server entry point
+- `gmat_session.py` — the MCP session: builds a Mission Spec tool call by tool call and
+  runs it with `core.runner` (never imports GMAT itself); runs are cached by spec hash and
+  their job folders kept in `output/_jobs/` (`GMCP_JOBS_DIR`)
+- `server.py` — MCP server entry point (stdio)
 - `tools/` — MCP tool definitions
 
 ## Python dependencies
@@ -102,15 +106,18 @@ Installed in the `gmat-mcp-env` venv: `mcp`, `matplotlib`, `plotly`, `numpy`,
 and `sgp4` (TLE import). Reinstall if needed:
 `gmat-mcp-env\Scripts\python.exe -m pip install -r requirements.txt`.
 
-## Available tools (33)
+## Available tools (35)
 - **Session**: `set_mission`, `get_mission_info`, `reset_session`
+- **Mission Spec**: `get_mission_spec` (the session as a spec), `run_mission` (runs a
+  complete spec on its own)
 - **Spacecraft**: `create_spacecraft` (Keplerian *or* Cartesian state),
   `get_spacecraft_state`, `list_spacecraft`,
   `create_spacecraft_from_tle`, `parse_tle`
 - **Propagation**: `create_propagator` (point-mass by default; optional Jn
   harmonics, Moon/Sun third bodies, drag, SRP), `propagate`
 - **Maneuvers**: `apply_impulsive_burn`, `create_thruster`,
-  `apply_finite_burn`, `target_maneuver` (differential corrector)
+  `apply_finite_burn` (GMAT finite burn), `target_maneuver` (GMAT differential
+  corrector, Target/Vary/Achieve)
 - **Analysis / viz**: `plot_trajectory_3d`, `plot_orbital_elements`,
   `plot_ground_track`, `export_data`, `get_report`
 - **Export**: `export_script` (GMAT `.script`), `export_python`
@@ -121,25 +128,18 @@ and `sgp4` (TLE import). Reinstall if needed:
   `validate_orbit`, `get_gravitational_parameters`
 
 ## Known limitations
-The server drives GMAT through the direct API (`gmat.Construct`), without the
-script/Sandbox engine. A few capabilities therefore rely on documented
-approximations:
-
-- **`apply_finite_burn`**: finite thrust is discretized into small impulses
-  (symmetric splitting). Replaying the exported GMAT `.script` (a real
-  `BeginFiniteBurn` sequence) may differ by ~0.1%.
-- **`target_maneuver`**: home-grown differential corrector (shooting +
-  bisection). It relies on a snapshot/restore of the propagator's Cartesian
-  state; the converged burn is exported as an ordinary `ImpulsiveBurn`, but the
-  `Target/Vary/Achieve` sequence is not regenerated in the `.script`. The
-  restore does not roll back GMAT's internal epoch (negligible over a few
-  iterations with near-stationary forces).
-- **`create_spacecraft_from_tle`**: TEME→EarthMJ2000Eq conversion done by GMAT;
-  the A1/UTC epoch is approximated (~37 s, negligible for the frame rotation).
-  A TLE provides *mean* elements: the osculating SMA read back can differ by
-  ~10 km, which is expected.
+- **Every call replays the mission**: a tool that returns a state compiles the whole
+  mission and runs it from the start in a new worker (about 1 s for a short LEO mission,
+  more for long propagations). Identical missions are cached in memory.
+- **`target_maneuver`** measures the goal right after the burn. A periapsis-radius goal
+  from below is ill-posed (past circularization the current point becomes the
+  periapsis): target `sma_km` or `ecc` to circularize.
+- **State history** (plots, `export_data`, ground track): one sample per integrator
+  step, at most `step_size_sec` apart; no extra sample right after an impulsive burn.
 - **Drag / SRP**: constant solar and geomagnetic flux (F10.7 = 150), with no
   date dependence and no space-weather files.
+- A TLE provides *mean* elements: the osculating SMA read back can differ by
+  ~10 km from the TLE's, which is expected.
 
 ## License
 MIT — see [LICENSE](LICENSE).

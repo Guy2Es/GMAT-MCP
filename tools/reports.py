@@ -20,8 +20,9 @@ def register_report_tools(mcp):
     @mcp.tool()
     def export_script(filename: str) -> dict:
         """
-        Exports the current session state as a GMAT .script file, directly
-        openable in desktop GMAT (full GUI).
+        Exports the current mission as a GMAT .script file: the very script
+        the session runs (Target/Vary/Achieve and finite burns included),
+        directly openable in desktop GMAT (full GUI).
 
         If set_mission() was called, only the file name is used (no path) —
         the file goes into the current mission's folder.
@@ -34,8 +35,9 @@ def register_report_tools(mcp):
     @mcp.tool()
     def export_python(filename: str) -> dict:
         """
-        Exports the current session state as a standalone Python script,
-        reproducing the creation of the spacecraft via the load_gmat API.
+        Exports the current mission as a standalone Python script that
+        replays it entirely through the GMAT API (load_gmat): it embeds the
+        compiled .script, runs it and prints the final SMA of each spacecraft.
 
         If set_mission() was called, only the file name is used (no path) —
         the file goes into the current mission's folder.

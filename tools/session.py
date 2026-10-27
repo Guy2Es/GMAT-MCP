@@ -33,7 +33,7 @@ def register_session_tools(mcp):
     @mcp.tool()
     def reset_session() -> dict:
         """
-        Resets the GMAT session: removes all spacecraft, propagators, force
+        Resets the session: removes all spacecraft, propagators, force
         models and maneuvers to start from scratch, without restarting the
         server. The mission name and output folder are kept.
 

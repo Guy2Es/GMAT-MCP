@@ -10,6 +10,7 @@ from tools.session import register_session_tools
 from tools.targeting import register_targeting_tools
 from tools.tle import register_tle_tools
 from tools.astro_utils import register_astro_tools
+from tools.mission import register_mission_tools
 
 mcp = FastMCP("gmat-mcp")
 
@@ -23,6 +24,7 @@ register_analysis_tools(mcp)
 register_targeting_tools(mcp)
 register_tle_tools(mcp)
 register_astro_tools(mcp)
+register_mission_tools(mcp)
 
 if __name__ == "__main__":
     mcp.run()

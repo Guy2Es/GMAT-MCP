@@ -14,7 +14,7 @@ def register_tle_tools(mcp):
         Reads a TLE (2 lines) and returns its mean elements (NORAD number,
         epoch, inclination, RAAN, eccentricity, argument of periapsis, mean
         anomaly, mean motion, derived semi-major axis, period, B*), without
-        creating anything in GMAT.
+        creating anything.
 
         Args:
             line1: First line of the TLE (starts with "1 ").
@@ -25,9 +25,9 @@ def register_tle_tools(mcp):
     @mcp.tool()
     def create_spacecraft_from_tle(name: str, line1: str, line2: str) -> dict:
         """
-        Creates a spacecraft from a TLE: propagates SGP4 to the TLE epoch,
-        converts the TEME state to EarthMJ2000Eq (via GMAT) and instantiates
-        the spacecraft at that inertial cartesian state.
+        Creates a spacecraft from a TLE: its SGP4 state at the TLE epoch, in
+        the TEME frame, which GMAT converts to EarthMJ2000Eq. Returns the
+        inertial elements at the TLE epoch.
 
         Call BEFORE create_propagator. Note: the TLE provides MEAN elements;
         the re-read osculating SMA may differ by ~10 km, which is expected.

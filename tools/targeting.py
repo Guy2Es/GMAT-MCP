@@ -1,7 +1,7 @@
 # tools/targeting.py
 """
-MCP targeting tools (in-house differential corrector): find the delta-v that
-drives an orbital quantity to a target value.
+MCP targeting tools (GMAT differential corrector, Target/Vary/Achieve): find
+the delta-v that drives an orbital quantity to a target value.
 """
 
 from gmat_session import session
@@ -20,10 +20,12 @@ def register_targeting_tools(mcp):
         max_iterations: int = 60,
     ) -> dict:
         """
-        Automatically searches for the delta-v (by iterative shooting / secant
-        method) that drives a final orbital quantity to a target value, then
-        applies the converged maneuver. Equivalent to a GMAT
-        Target/Vary/Achieve sequence, in the VNB frame.
+        Automatically searches for the delta-v that drives an orbital
+        quantity, right after the burn, to a target value, with GMAT's
+        differential corrector (a native Target/Vary/Achieve sequence, VNB
+        frame), then applies the converged maneuver. The Target sequence is
+        kept in the mission and in the exported .script. If it does not
+        converge, nothing is applied and an "error" is returned.
 
         Example: from a circular LEO orbit, target
         goal_type="apoapsis_radius_km", goal_value=42164 to find the prograde
@@ -37,8 +39,8 @@ def register_targeting_tools(mcp):
             goal_value: Target value (km, dimensionless, or seconds).
             control: Delta-v control axis — "prograde" (default, raises the
                 apoapsis), "normal" or "binormal" (VNB frame).
-            initial_guess_km_s: First delta-v trial (km/s). The opposite sign
-                is also searched automatically (e.g. to lower an apoapsis).
+            initial_guess_km_s: First delta-v trial (km/s); the corrector may
+                move to the opposite sign (e.g. to lower an apoapsis).
             tolerance: Tolerance on the residual (same unit as goal_value).
             max_iterations: Maximum number of iterations (default 60).
         """

@@ -18,18 +18,19 @@ import matplotlib.pyplot as plt
 
 from mcp.server.fastmcp import Image
 
-from gmat_session import session, EARTH_RADIUS_KM
+from core.astro import EARTH_RADIUS_KM
+from gmat_session import session
 
 
 def _maneuver_points(propagator_name: str) -> list:
     """Returns [(burn_name, sample), ...] to mark the burns on the plots."""
     entry = session.propagators[propagator_name]
-    history = entry.get("history", [])
+    history = session.get_history(propagator_name)
     points = []
-    for t in entry.get("timeline", []):
-        if t["type"] not in ("maneuver", "finite_burn") or "at_elapsed_sec" not in t:
+    for t in entry["timeline"]:
+        if t["type"] not in ("maneuver", "finite_burn"):
             continue
-        # The post-burn sample is the last one in the history at that instant.
+        # The burn point is the last sample in the history at that instant.
         sample = None
         for point in history:
             if point["elapsed_sec"] <= t["at_elapsed_sec"]:
@@ -130,7 +131,7 @@ def register_analysis_tools(mcp):
         """
         if propagator_names is None:
             propagator_names = [name for name, entry in session.propagators.items()
-                                if entry.get("history")]
+                                if entry["timeline"]]
         if not propagator_names:
             raise ValueError("No propagator with a history — call propagate() first.")
 
@@ -158,7 +159,7 @@ def register_analysis_tools(mcp):
             max_range = max(max_range, *(abs(c) for c in x + y + z))
 
             for burn_name, sample in _maneuver_points(name):
-                px, py, pz = sample["cartesian"][:3]
+                px, py, pz = sample["position_km"]
                 ax.scatter([px], [py], [pz], color="red", s=45, marker="^", zorder=5)
                 ax.text(px, py, pz, f"  {burn_name}", fontsize=7, color="darkred")
 
@@ -193,9 +194,9 @@ def register_analysis_tools(mcp):
                 burns = _maneuver_points(name)
                 if burns:
                     pfig.add_scatter3d(
-                        x=[s["cartesian"][0] for _, s in burns],
-                        y=[s["cartesian"][1] for _, s in burns],
-                        z=[s["cartesian"][2] for _, s in burns],
+                        x=[s["position_km"][0] for _, s in burns],
+                        y=[s["position_km"][1] for _, s in burns],
+                        z=[s["position_km"][2] for _, s in burns],
                         mode="markers+text",
                         text=[b for b, _ in burns],
                         marker=dict(color="red", size=5, symbol="diamond"),

@@ -54,16 +54,14 @@ def report(files, name: str) -> list:
     return [dict(zip(header, (v.strip() for v in line.split(",")))) for line in lines[1:]]
 
 
-def old_export_sma(gmat_run, body: str, sats) -> dict:
-    """SMA of the current session export (gmat_session.export_script) replayed."""
-    return gmat_run(body + f"""
-        import os
-        path = os.path.abspath("old.script")
-        s.export_script(path)
-        gmat.Clear()
-        assert gmat.LoadScript(path) and gmat.RunScript()
-        result = {{sat: float(gmat.GetRuntimeObject(sat).GetField("SMA")) for sat in {list(sats)}}}
-    """)
+# SMA (km) reached by the export of the former API-driven session (before the
+# MCP became a client of the compiler), replayed by GMAT on commit bd8d4da.
+OLD_EXPORT_SMA = {
+    # the scenario of two_sats_finite_burns, through the former MCP tools
+    "Sat1": 8069.705232233376, "Sat2": 8076.249706737262,
+    # the scenario of leo_full_forces
+    "Low": 6770.361537241425, "Low2": 6777.837019104621,
+}
 
 
 @pytest.mark.parametrize("name", EXAMPLES)
@@ -76,24 +74,8 @@ def test_examples_run(gmat_script, tmp_path, name):
         assert f["file"] in files
 
 
-def test_finite_burns_match_the_current_export(gmat_script, tmp_path, gmat_run):
-    old = old_export_sma(gmat_run, """
-        s.create_spacecraft("Sat1", 7000, 0.001, 28.5)
-        s.create_propagator("Sat1")
-        s.create_spacecraft("Sat2", 8000, 0.0, 50)
-        s.create_propagator("Sat2", gravity_degree=4)
-        s.propagate("Prop_Sat1", 600)
-        s.propagate("Prop_Sat2", 600)
-        s.target_maneuver("Prop_Sat1", "apoapsis_radius_km", 9000)
-        s.create_thruster("Sat1", fuel_mass_kg=100)
-        s.create_thruster("Sat2", fuel_mass_kg=10)
-        s.apply_finite_burn("Prop_Sat1", 60)
-        s.propagate("Prop_Sat1", 600)
-        s.apply_finite_burn("Prop_Sat1", 60, direction="normal")
-        s.propagate("Prop_Sat1", 600)
-        s.apply_finite_burn("Prop_Sat2", 2000)
-        s.propagate("Prop_Sat2", 600)
-    """, ("Sat1", "Sat2"))
+def test_finite_burns_match_the_former_export(gmat_script, tmp_path):
+    old = OLD_EXPORT_SMA
     c, files = run(gmat_script, tmp_path, example("two_sats_finite_burns"))
     sat1, sat2 = rows(c, files, "final")
     # Sat1: same burns, only the targeted delta-v differs (1e-3 km tolerance).
@@ -110,16 +92,8 @@ def test_finite_burns_match_the_current_export(gmat_script, tmp_path, gmat_run):
     assert raise_["achieve:0"] == pytest.approx(9000, abs=1e-3)
 
 
-def test_full_force_model_matches_the_current_export(gmat_script, tmp_path, gmat_run):
-    old = old_export_sma(gmat_run, """
-        s.create_spacecraft("Low", 6778, 0.001, 97.5)
-        s.create_propagator("Low", gravity_degree=20, third_bodies=["Luna", "Sun"],
-                            enable_drag=True, enable_srp=True)
-        s.create_spacecraft("Low2", 6778, 0.001, 97.5)
-        s.create_propagator("Low2", enable_drag=True, atmosphere_model="JacchiaRoberts")
-        s.propagate("Prop_Low", 21600)
-        s.propagate("Prop_Low2", 21600)
-    """, ("Low", "Low2"))
+def test_full_force_model_matches_the_former_export(gmat_script, tmp_path):
+    old = OLD_EXPORT_SMA
     c, files = run(gmat_script, tmp_path, example("leo_full_forces"))
     for row in rows(c, files, "final"):
         assert row["sma_km"] == pytest.approx(old[row["spacecraft"]], abs=1e-6)
