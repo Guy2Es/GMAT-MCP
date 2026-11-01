@@ -1,0 +1,73 @@
+% GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
+% Mission: LRO-like lunar orbit
+% spec_version: 1, compiler: 2
+% spec_hash: 923996a7c93b1f760b90e6d8a84ce34d3b762daba311791337bb463a4bee8de4
+
+Create CoordinateSystem LunaMJ2000Eq;
+LunaMJ2000Eq.Origin = Luna;
+LunaMJ2000Eq.Axes = MJ2000Eq;
+
+Create CoordinateSystem LunaFixed;
+LunaFixed.Origin = Luna;
+LunaFixed.Axes = BodyFixed;
+
+Create Spacecraft LRO;
+LRO.DateFormat = UTCGregorian;
+LRO.Epoch = '01 Jan 2026 00:00:00.000';
+LRO.CoordinateSystem = LunaMJ2000Eq;
+LRO.DisplayStateType = Keplerian;
+LRO.SMA = 1843.2;
+LRO.ECC = 0.0407;
+LRO.INC = 90.0;
+LRO.RAAN = 0.0;
+LRO.AOP = 270.0;
+LRO.TA = 0.0;
+LRO.DryMass = 1000.0;
+LRO.Cd = 2.2;
+LRO.DragArea = 15.0;
+LRO.Cr = 1.8;
+LRO.SRPArea = 10.0;
+
+Create ForceModel FM_Luna;
+FM_Luna.CentralBody = Luna;
+FM_Luna.PrimaryBodies = {Luna};
+FM_Luna.PointMasses = {Earth, Sun};
+FM_Luna.GravityField.Luna.Degree = 50;
+FM_Luna.GravityField.Luna.Order = 50;
+FM_Luna.GravityField.Luna.PotentialFile = 'LP165P.cof';
+FM_Luna.SRP = On;
+
+Create Propagator Prop_LRO;
+Prop_LRO.FM = FM_Luna;
+Prop_LRO.Type = PrinceDormand78;
+Prop_LRO.InitialStepSize = 30.0;
+Prop_LRO.Accuracy = 1e-12;
+Prop_LRO.MinStep = 0.0;
+Prop_LRO.MaxStep = 300.0;
+
+Create ReportFile LRO_Frozen;
+LRO_Frozen.Filename = 'LRO_Frozen.txt';
+LRO_Frozen.SolverIterations = None;
+LRO_Frozen.Precision = 16;
+LRO_Frozen.WriteHeaders = true;
+LRO_Frozen.FixedWidth = false;
+LRO_Frozen.Delimiter = ',';
+LRO_Frozen.LeftJustify = On;
+LRO_Frozen.ZeroFill = Off;
+LRO_Frozen.Add = {LRO.ElapsedDays, LRO.Luna.SMA, LRO.Luna.ECC, LRO.LunaMJ2000Eq.INC, LRO.LunaMJ2000Eq.AOP, LRO.Luna.RadPer, LRO.Luna.RadApo};
+
+Create ReportFile GMCP_Final;
+GMCP_Final.Filename = 'GMCP_final.txt';
+GMCP_Final.SolverIterations = None;
+GMCP_Final.Precision = 16;
+GMCP_Final.WriteHeaders = false;
+GMCP_Final.FixedWidth = false;
+GMCP_Final.Delimiter = ',';
+GMCP_Final.LeftJustify = On;
+GMCP_Final.ZeroFill = Off;
+
+BeginMissionSequence;
+
+Propagate Prop_LRO(LRO) {LRO.ElapsedDays = 7.0};
+
+Report GMCP_Final LRO.UTCGregorian LRO.LunaMJ2000Eq.X LRO.LunaMJ2000Eq.Y LRO.LunaMJ2000Eq.Z LRO.LunaMJ2000Eq.VX LRO.LunaMJ2000Eq.VY LRO.LunaMJ2000Eq.VZ LRO.Luna.SMA LRO.Luna.ECC LRO.LunaMJ2000Eq.INC LRO.LunaMJ2000Eq.RAAN LRO.LunaMJ2000Eq.AOP LRO.Luna.TA LRO.TotalMass;

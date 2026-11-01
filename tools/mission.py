@@ -5,8 +5,7 @@ complete spec written by hand (or by the LLM) without going tool by tool.
 """
 import json
 
-from core import runner
-from core.spec import load_mission, spec_hash
+from core.spec import load_mission
 from gmat_session import LOG_LINES, session
 
 
@@ -36,12 +35,16 @@ def register_mission_tools(mcp):
         targets with their convergence, and the warnings. Report and
         ephemeris contents are not returned, only their file and row count.
 
+        A run still going after ~45 s is not waited for any longer (the client
+        gives up at 60 s): the call fails with "still going" and the run goes on
+        in the background, up to 15 min. Repeat exactly the same call to get the
+        result, and see get_job_status.
+
         Args:
             spec: The Mission Spec, as a JSON object.
         """
         mission = load_mission(spec)
-        mr = runner.run_mission(mission, session.new_job_dir(spec_hash(mission)),
-                                backend=session._backend)
+        mr = session.run_spec(mission)
         out = {
             "status": mr.run.status.value,
             "reason": mr.run.reason,

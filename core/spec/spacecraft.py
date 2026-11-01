@@ -10,7 +10,7 @@ from .common import BaseSpec, Epoch, Name, Vec3
 
 
 class KeplerianState(BaseSpec):
-    """Osculating Keplerian elements, Earth-centered, EarthMJ2000Eq."""
+    """Osculating Keplerian elements around the mission's central body, in its MJ2000Eq."""
     type: Literal["keplerian"]
     sma_km: float = Field(description="Semi-major axis (km); negative for a hyperbola.")
     ecc: float = Field(ge=0, description="Eccentricity (1 = parabola, not supported).")
@@ -31,16 +31,18 @@ class KeplerianState(BaseSpec):
 
 
 class CartesianState(BaseSpec):
-    """Position and velocity, Earth-centered."""
+    """Position and velocity, centered on the mission's central body."""
     type: Literal["cartesian"]
     position_km: Vec3
     velocity_km_s: Vec3
-    frame: Literal["EarthMJ2000Eq", "TEME"] = "EarthMJ2000Eq"
+    frame: Optional[Literal["EarthMJ2000Eq", "LunaMJ2000Eq", "TEME"]] = Field(
+        None, description="Defaults to the MJ2000Eq of the mission's central body; "
+                          "TEME is Earth only.")
 
     @model_validator(mode="after")
     def _not_at_center(self):
         if math.hypot(*self.position_km) == 0:
-            raise ValueError("position_km cannot be the center of the Earth.")
+            raise ValueError("position_km cannot be the center of the central body.")
         return self
 
 
@@ -112,11 +114,12 @@ class Spacecraft(BaseSpec):
     def thruster(self, name: str) -> Optional[Thruster]:
         return next((t for t in self.thrusters if t.name == name), None)
 
-    def resolve_state(self, mission_epoch: str) -> dict:
+    def resolve_state(self, mission_epoch: str, central_body: str = "Earth") -> dict:
         """
         Initial state ready for the compiler: {"epoch", "type", ...} where type
-        is "keplerian" (elements) or "cartesian" (with its frame). A TLE becomes
-        its SGP4 state at the TLE epoch, in TEME.
+        is "keplerian" (elements) or "cartesian" (with its frame, the central
+        body's MJ2000Eq when the state gives none). A TLE becomes its SGP4
+        state at the TLE epoch, in TEME.
         """
         st = self.state
         if st.type == "tle":
@@ -124,4 +127,7 @@ class Spacecraft(BaseSpec):
             return {"epoch": sgp["epoch"], "type": "cartesian", "frame": "TEME",
                     "position_km": sgp["position_km"],
                     "velocity_km_s": sgp["velocity_km_s"]}
-        return {"epoch": self.epoch or mission_epoch, **st.model_dump()}
+        resolved = {"epoch": self.epoch or mission_epoch, **st.model_dump()}
+        if st.type == "cartesian" and st.frame is None:
+            resolved["frame"] = f"{central_body}MJ2000Eq"
+        return resolved

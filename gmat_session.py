@@ -7,19 +7,31 @@ whole mission and runs it in an isolated worker (core.runner); results are
 cached by spec hash, so reading a state twice runs GMAT once. A command is
 kept only if its run succeeds: a failed run leaves the session as it was.
 """
+import bisect
 import copy
+import functools
+import hashlib
+import json
 import math
 import os
+import re
 import tempfile
+import threading
+import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 
 from core.astro import (
-    EARTH_RADIUS_KM, EARTH_ROTATION_RAD_S, cartesian_to_keplerian, epoch_to_jd, gmst_rad,
+    EARTH_RADIUS_KM, EARTH_ROTATION_RAD_S, MU, cartesian_to_keplerian, epoch_to_jd, gmst_rad,
     parse_tle, subpoint, time_to_event, tle_state_teme, wrap360,
 )
 from core.compiler import compile_mission
+from core.results import FinalState
 from core.runner import run_mission
 from core.spec import dump_mission, fuel_plan, load_mission, spec_hash
+from core.spec.common import CENTRAL_BODIES, DEFAULT_CENTRAL_BODY, normalize_body
+from core.spec.quantities import GMAT_RADIUS_KM
 
 # Project base folder (where gmat_session.py itself lives), used to resolve
 # relative export paths reliably, independently of the working directory
@@ -36,6 +48,70 @@ HISTORY_FIELDS = ["epoch_utc", "x_km", "y_km", "z_km", "vx_km_s", "vy_km_s", "vz
 QUERY_PREFIX = "Query_"
 CACHE_SIZE = 32
 LOG_LINES = 15
+JOBS_KEPT = 20
+
+# A tool call must answer well before the 60 s the client (and the bridge to the
+# user's computer) allow: a run still going after WAIT_S keeps running in the
+# background and the call ends with RunPending; repeating the same call joins it.
+# The GMAT worker itself may take up to RUN_TIMEOUT_S.
+WAIT_S = 45.0
+RUN_TIMEOUT_S = 900.0
+STATE_VERSION = 1
+
+
+def _env_seconds(name: str, default: float) -> float:
+    try:
+        return float(os.environ[name])
+    except (KeyError, ValueError):
+        return default
+
+
+class RunPending(RuntimeError):
+    """The run is not finished: it goes on in the background, ask again."""
+
+    def __init__(self, job: dict):
+        self.job = job
+        super().__init__(
+            f"The GMAT run (job {job['id']}) is still going after {job['elapsed_s']:.0f} s. "
+            f"It continues in the background (up to {job['limit_s']:.0f} s) and nothing was "
+            f"changed yet. Repeat exactly the same call to collect the result: do not change "
+            f"its arguments and do not start another computation meanwhile (get_job_status "
+            f"tells whether it is still running). Job folder: {job['job_dir']}")
+
+
+class _Job:
+    """A run in the background; `consumed` once a call has been given its outcome."""
+
+    def __init__(self, key: str, mission_name: str, job_dir: str, future):
+        self.key, self.mission_name, self.job_dir, self.future = key, mission_name, job_dir, future
+        self.started = time.monotonic()
+        self.finished = None
+        self.consumed = False
+        future.add_done_callback(self._done)
+
+    def _done(self, _future):
+        self.finished = time.monotonic()
+
+    def info(self, limit_s: float) -> dict:
+        elapsed = (self.finished or time.monotonic()) - self.started
+        if not self.future.done():
+            status = "running"
+        elif self.future.exception() is not None:
+            status = "failed"
+        else:
+            status = "done" if self.future.result().run.ok else "failed"
+        return {"id": self.key[:12], "mission": self.mission_name, "status": status,
+                "elapsed_s": round(elapsed, 1), "limit_s": limit_s, "job_dir": self.job_dir}
+
+
+def _persisted(method):
+    """A method that changes the session: the session is saved once it succeeded."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        out = method(self, *args, **kwargs)
+        self._save()
+        return out
+    return wrapper
 
 _TARGET_CONTROL_AXIS = {"prograde": 1, "normal": 2, "binormal": 3}
 _FINITE_BURN_DIRECTIONS = ("prograde", "retrograde", "normal", "antinormal")
@@ -62,33 +138,130 @@ class GmatSession:
     """
     Represents a single MCP session, living for the entire lifetime of the
     server process. `runner` (run_mission by default) is replaceable for tests.
+
+    Runs happen in the background (one at a time): a call waits `wait_s` for
+    its run and raises RunPending after that. With a `state_file`, the session
+    is saved after every change and reloaded by the next process, so a server
+    restarted by its client finds the mission again.
     """
 
-    def __init__(self, runner=None, jobs_dir: str = None, backend=None):
+    def __init__(self, runner=None, jobs_dir: str = None, backend=None, state_file: str = None,
+                 wait_s: float = None, run_timeout_s: float = None):
         self._runner = runner or run_mission
         self._jobs_dir = jobs_dir
         self._backend = backend
-        self._cache = OrderedDict()   # spec hash -> MissionRun
+        self._state_file = state_file or None
+        self._wait_s = _env_seconds("GMCP_WAIT_S", WAIT_S) if wait_s is None else wait_s
+        self._run_timeout_s = (_env_seconds("GMCP_RUN_TIMEOUT_S", RUN_TIMEOUT_S)
+                               if run_timeout_s is None else run_timeout_s)
+        self._cache = OrderedDict()   # spec hash -> MissionRun (successful runs only)
+        self._lock = threading.RLock()   # the cache is also filled by the run thread
+        self._jobs = OrderedDict()    # spec hash -> _Job, the latest runs
+        self._head = None             # {key, final}: final states of the current mission
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gmat-run")
         self.mission_name = None
         self.output_dir = None  # None until set_mission() has been called
+        self.restored = False   # True when the session was reloaded from the state file
         self._clear()
+        self._load()
 
     def _clear(self):
         self._draft = {"spacecraft": [], "force_models": [], "propagators": [], "sequence": []}
         # MCP-side metadata: which spacecraft a propagator flies, what was done.
         self.propagators = {}
         self._epochs = {}   # spacecraft -> initial epoch (UTCGregorian)
+        self._head = None   # final states of the current mission (see _current_final)
+
+    # --- Saved state ------------------------------------------------------------
+
+    def _save(self) -> None:
+        """Writes the session to the state file; a failure never fails a tool."""
+        if not self._state_file:
+            return
+        state = {"version": STATE_VERSION, "mission_name": self.mission_name,
+                 "output_dir": self.output_dir, "draft": self._draft,
+                 "propagators": self.propagators, "epochs": self._epochs,
+                 "head": None if self._head is None else {
+                     "key": self._head["key"],
+                     "final": {n: f.model_dump() for n, f in self._head["final"].items()}}}
+        try:
+            os.makedirs(os.path.dirname(self._state_file), exist_ok=True)
+            tmp = self._state_file + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+            os.replace(tmp, self._state_file)
+        except (OSError, TypeError, ValueError):
+            pass
+
+    def _load(self) -> None:
+        """Takes the saved session back, if there is one and it is still a valid mission."""
+        if not self._state_file or not os.path.exists(self._state_file):
+            return
+        try:
+            with open(self._state_file, encoding="utf-8") as f:
+                state = json.load(f)
+            if state.get("version") != STATE_VERSION:
+                return
+            if state["draft"]["spacecraft"]:
+                self._validate(state["draft"])
+            self.mission_name = state["mission_name"]
+            self.output_dir = state["output_dir"]
+            if self.output_dir:
+                os.makedirs(self.output_dir, exist_ok=True)
+            self._draft = state["draft"]
+            self.propagators = state["propagators"]
+            self._epochs = state["epochs"]
+            head = state.get("head")
+            if head and head["key"] == self._flown_key(self._draft):
+                self._head = {"key": head["key"],
+                              "final": {n: FinalState(**f) for n, f in head["final"].items()}}
+            self.restored = True
+        except (OSError, ValueError, KeyError, TypeError):
+            self.mission_name, self.output_dir = None, None
+            self._clear()
+
+    # --- Central body -----------------------------------------------------------
+
+    @property
+    def central_body(self) -> str:
+        return self._draft.get("central_body", DEFAULT_CENTRAL_BODY)
+
+    @property
+    def _mu(self) -> float:
+        return MU["Moon" if self.central_body == "Luna" else "Earth"]
+
+    @property
+    def central_radius_km(self) -> float:
+        body = self.central_body
+        return EARTH_RADIUS_KM if body == "Earth" else GMAT_RADIUS_KM[body]
+
+    def _kep(self, state) -> dict:
+        """Keplerian elements of a cartesian state around the central body."""
+        return cartesian_to_keplerian(state, self._mu)
 
     # --- Mission folder ---------------------------------------------------------
 
-    def set_mission(self, name: str, base_path: str = None) -> dict:
+    @_persisted
+    def set_mission(self, name: str, base_path: str = None, central_body: str = None) -> dict:
         """
-        Sets the current mission name and its output folder.
-        All subsequent exports (export_script, export_python, export_data,
-        plot_*) resolved via resolve_path() will go into this folder.
+        Sets the current mission name and its output folder, and optionally its
+        central body (Earth by default). All subsequent exports (export_script,
+        export_python, export_data, plot_*) resolved via resolve_path() will go
+        into this folder.
         """
         if not name or not name.strip():
             raise ValueError("The mission name cannot be empty.")
+        if central_body is not None:
+            central_body = normalize_body(central_body)
+            if central_body not in CENTRAL_BODIES:
+                raise ValueError(f"Unknown central body '{central_body}' "
+                                 f"(choose from {', '.join(CENTRAL_BODIES)}).")
+            if central_body != self.central_body and (
+                    self._draft["spacecraft"] or self._draft["force_models"]):
+                raise ValueError(
+                    f"The mission already has spacecraft or propagators around the "
+                    f"{self.central_body}: call reset_session() before changing the central "
+                    f"body to {central_body}.")
 
         # Sanitize: basename only, forbidden Windows characters removed --
         # the mission name feeds a folder path, we don't want it to be able
@@ -106,8 +279,19 @@ class GmatSession:
 
         self.mission_name = sanitized
         self.output_dir = output_dir
+        if central_body is not None:
+            self._set_central_body(self._draft, central_body)
 
-        return {"mission_name": sanitized, "output_dir": output_dir}
+        return {"mission_name": sanitized, "output_dir": output_dir,
+                "central_body": self.central_body}
+
+    @staticmethod
+    def _set_central_body(draft: dict, central_body: str) -> None:
+        """The default (Earth) is left out of the draft, as in any other spec."""
+        if central_body == DEFAULT_CENTRAL_BODY:
+            draft.pop("central_body", None)
+        else:
+            draft["central_body"] = central_body
 
     def resolve_path(self, filename: str) -> str:
         """
@@ -132,19 +316,23 @@ class GmatSession:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         return path
 
+    @_persisted
     def reset(self) -> dict:
         """
         Resets the session: removes every spacecraft, propagator and
         command, to start from a fresh mission without having to restart the
-        server. The mission name and output folder are KEPT (a mission reset
-        is a distinct action, via set_mission()).
+        server. The mission name, output folder and central body are KEPT (a
+        mission reset is a distinct action, via set_mission()).
         """
         n_sats = len(self._draft["spacecraft"])
         n_props = len(self.propagators)
+        central = self.central_body
         self._clear()
+        self._set_central_body(self._draft, central)   # like the name: kept
         self._cache.clear()
         return {
             "reset": True,
+            "central_body": central,
             "spacecraft_cleared": n_sats,
             "propagators_cleared": n_props,
             "mission_name": self.mission_name,
@@ -189,32 +377,147 @@ class GmatSession:
         """Runs a draft (cached by spec hash); raises if GMAT did not finish."""
         mission = load_mission(self._mission_dict(draft, history=True,
                                                   extra_outputs=extra_outputs))
-        key = spec_hash(mission)
-        if key in self._cache:
-            self._cache.move_to_end(key)
-            return self._cache[key]
-        mr = self._runner(mission, self.new_job_dir(key), backend=self._backend)
+        return self._checked(self.run_spec(mission))
+
+    @staticmethod
+    def _checked(mr):
         if not mr.run.ok:
             tail = "\n".join(mr.run.log_tail.splitlines()[-LOG_LINES:])
             raise RuntimeError(f"GMAT run {mr.run.status.value} ({mr.run.reason}); "
                                f"nothing was changed. Job folder: {mr.run.job_dir}\n{tail}")
-        self._cache[key] = mr
-        while len(self._cache) > CACHE_SIZE:
-            self._cache.popitem(last=False)
         return mr
 
+    def run_spec(self, mission):
+        """
+        The MissionRun of a validated mission, successful or not. A successful
+        run is cached by spec hash. Otherwise it runs in the background: this
+        waits `wait_s` for it and raises RunPending if it is still going, and the
+        same mission asked again joins that run instead of starting another.
+        """
+        key = spec_hash(mission)
+        with self._lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return self._cache[key]
+            job = self._jobs.get(key)
+            if job is None or (job.future.done() and job.consumed):
+                job = self._start(key, mission)
+        try:
+            mr = job.future.result(timeout=self._wait_s)
+        except FutureTimeout:
+            raise RunPending(job.info(self._run_timeout_s)) from None
+        finally:
+            if job.future.done():
+                job.consumed = True
+        self._store(key, job.future)   # the run thread may not have cached it yet
+        return mr
+
+    def _start(self, key: str, mission) -> _Job:
+        job_dir = self.new_job_dir(key)
+        future = self._pool.submit(self._runner, mission, job_dir, backend=self._backend,
+                                   timeout_s=self._run_timeout_s)
+        job = _Job(key, mission.name, job_dir, future)
+        future.add_done_callback(lambda f, key=key: self._store(key, f))
+        self._jobs[key] = job
+        self._jobs.move_to_end(key)
+        while len(self._jobs) > JOBS_KEPT:
+            self._jobs.popitem(last=False)
+        return job
+
+    def _store(self, key: str, future) -> None:
+        """Run thread: a successful run is cached even if nobody waits for it any more."""
+        if future.exception() is None and future.result().run.ok:
+            with self._lock:
+                self._cache[key] = future.result()
+                while len(self._cache) > CACHE_SIZE:
+                    self._cache.popitem(last=False)
+
+    def jobs(self) -> list:
+        """The latest runs, newest first: id, status (running / done / failed), elapsed time."""
+        with self._lock:
+            return [j.info(self._run_timeout_s) for j in reversed(self._jobs.values())]
+
     def _results(self):
+        """Results of the whole mission, history included (a full replay, cached)."""
         return self._run(self._draft).results
+
+    # --- Fast path: only the new command runs ------------------------------------
+    #
+    # Replaying the whole mission for every command makes a long mission cost more
+    # at every step. The state at the end of the current mission is known (`_head`),
+    # so a new command runs on a "rebased" copy of the mission: same objects, but
+    # every spacecraft starts from its final state and the sequence is that
+    # command alone. The whole mission is replayed only for what needs the history.
+
+    @staticmethod
+    def _flown_key(draft: dict) -> str:
+        """What decides the final states: the spacecraft and the commands that flew them."""
+        state = {"central_body": draft.get("central_body", DEFAULT_CENTRAL_BODY),
+                 "spacecraft": draft["spacecraft"], "sequence": draft["sequence"]}
+        return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+
+    def _current_final(self) -> dict:
+        """Final state of every spacecraft of the current mission (a full replay if unknown)."""
+        key = self._flown_key(self._draft)
+        if self._head is not None and self._head["key"] == key:
+            return self._head["final"]
+        final = self._run(self._draft).results.final
+        self._head = {"key": key, "final": final}
+        return final
+
+    def _adopt(self, draft: dict, results) -> None:
+        """The draft becomes the mission; the results of its last command are its head."""
+        self._draft = draft
+        self._head = {"key": self._flown_key(draft), "final": results.final}
+
+    def _rebased(self, commands: list, extra_outputs=()):
+        """
+        The mission that only runs `commands`, from the current final states; None
+        when the current state cannot be rebased (an empty tank, no final state).
+        """
+        if re.search(r"elapsed_(s|days)\b", json.dumps(commands) + json.dumps(extra_outputs)):
+            return None   # measured from the initial epoch: it would restart at every command
+        final = self._current_final()
+        spec = {"name": self.mission_name or DEFAULT_MISSION_NAME,
+                **copy.deepcopy({k: v for k, v in self._draft.items() if k != "sequence"})}
+        for sc in spec["spacecraft"]:
+            f = final.get(sc["name"])
+            if f is None:
+                return None
+            fuel = f.fuel_kg
+            dry = f.total_mass_kg - sum(fuel.values())
+            if dry <= 0 or any(fuel.get(t["name"], 0.0) <= 0 for t in sc.get("tanks", [])):
+                return None
+            for t in sc.get("tanks", []):
+                t["fuel_mass_kg"] = fuel[t["name"]]
+            sc.update(epoch=f.epoch_utc, dry_mass_kg=dry,
+                      state={"type": "cartesian", "position_km": list(f.position_km),
+                             "velocity_km_s": list(f.velocity_km_s)})
+        spec["sequence"] = copy.deepcopy(commands)
+        spec["outputs"] = list(extra_outputs)
+        return load_mission(spec)
+
+    def _advance(self, draft: dict):
+        """
+        MissionRun of the commands `draft` adds to the current mission, their results
+        being those of the whole new mission (final states, targets). Full replay
+        when the mission cannot be rebased.
+        """
+        commands = draft["sequence"][len(self._draft["sequence"]):]
+        mission = self._rebased(commands)
+        if mission is None:
+            return self._run(draft)
+        return self._checked(self.run_spec(mission))
 
     def _try(self, change):
         """
-        Applies change(draft) to a copy, validates and runs it. The caller
-        adopts the draft (self._draft = draft) once it accepts the result.
+        Applies change(draft) to a copy, validates and runs the commands it adds.
+        The caller adopts the draft (self._adopt) once it accepts the result.
         """
         draft = copy.deepcopy(self._draft)
         change(draft)
         self._validate(draft)
-        return draft, self._run(draft).results
+        return draft, self._advance(draft).results
 
     def _sat(self, draft: dict, name: str) -> dict:
         return next(sc for sc in draft["spacecraft"] if sc["name"] == name)
@@ -248,6 +551,7 @@ class GmatSession:
         self._validate(draft)
         self._draft = draft
 
+    @_persisted
     def create_spacecraft(self, name: str, sma_km: float = None, ecc: float = None,
                           inc_deg: float = None, raan_deg: float = 0.0,
                           aop_deg: float = 0.0, ta_deg: float = 0.0,
@@ -256,7 +560,8 @@ class GmatSession:
         """
         Creates a spacecraft, either from Keplerian elements (sma_km/ecc/inc_deg...)
         or from a cartesian state [x, y, z, vx, vy, vz] (km, km/s) in the
-        inertial EarthMJ2000Eq frame. The two modes are mutually exclusive.
+        inertial MJ2000Eq frame of the central body (EarthMJ2000Eq by default).
+        The two modes are mutually exclusive.
         """
         if cartesian_state is not None:
             if sma_km is not None or ecc is not None or inc_deg is not None:
@@ -270,7 +575,7 @@ class GmatSession:
                 )
             state = {"type": "cartesian", "position_km": list(cartesian_state[:3]),
                      "velocity_km_s": list(cartesian_state[3:])}
-            kep = cartesian_to_keplerian(cartesian_state)
+            kep = self._kep(cartesian_state)
             creation = {k: kep[k] for k in
                         ("sma_km", "ecc", "inc_deg", "raan_deg", "aop_deg", "ta_deg")}
         elif sma_km is None or ecc is None or inc_deg is None:
@@ -295,6 +600,7 @@ class GmatSession:
         """
         return parse_tle(line1, line2)
 
+    @_persisted
     def create_spacecraft_from_tle(self, name: str, line1: str, line2: str) -> dict:
         """
         Creates a spacecraft from a TLE. The spec keeps the TLE; the compiled
@@ -304,12 +610,12 @@ class GmatSession:
         self._add_spacecraft({"name": name, "state": {"type": "tle", "line1": line1,
                                                       "line2": line2}})
         try:
-            final = self._results().final[name]
+            final = self._current_final()[name]
         except Exception:
             self._draft["spacecraft"].pop()
             raise
         self._epochs[name] = tle_state_teme(line1, line2)["epoch"]
-        kep = cartesian_to_keplerian(_cartesian(final))
+        kep = self._kep(_cartesian(final))
         return {
             "name": name,
             **{k: kep[k] for k in ("sma_km", "ecc", "inc_deg", "raan_deg", "aop_deg", "ta_deg")},
@@ -321,7 +627,7 @@ class GmatSession:
     def get_spacecraft_state(self, name: str) -> dict:
         if name not in self._epochs:
             raise ValueError(f"No spacecraft named '{name}' in this session.")
-        final = self._results().final[name]
+        final = self._current_final()[name]
         return {"name": name, "epoch": final.epoch_utc, **_elements(final)}
 
     def list_spacecraft(self) -> list:
@@ -329,13 +635,14 @@ class GmatSession:
 
     # --- Propagators --------------------------------------------------------------
 
+    @_persisted
     def create_propagator(self, spacecraft_name: str,
                           propagator_name: str = None,
                           step_size_sec: float = 60.0,
                           integrator: str = "PrinceDormand78",
                           gravity_degree: int = 0,
                           gravity_order: int = None,
-                          gravity_file: str = "JGM3",
+                          gravity_file: str = None,
                           third_bodies: list = None,
                           enable_drag: bool = False,
                           atmosphere_model: str = "MSISE90",
@@ -348,10 +655,11 @@ class GmatSession:
         """
         Adds a force model and a propagator for an existing spacecraft.
 
-        By default (gravity_degree=0), the force model is a simple Earth
-        point-mass. Pass parameters to enrich the model (harmonics,
-        third-bodies, drag, SRP). The integrator's maximum step is the step
-        size, so the state history is sampled at least that often.
+        By default (gravity_degree=0), the force model is a simple point-mass
+        of the mission's central body. Pass parameters to enrich the model
+        (harmonics, third-bodies, drag, SRP). The integrator's maximum step is
+        the step size, so the state history is sampled at least that often.
+        gravity_file=None picks the central body's default model.
         """
         if spacecraft_name not in self._epochs:
             raise ValueError(f"No spacecraft named '{spacecraft_name}' in this session.")
@@ -371,8 +679,10 @@ class GmatSession:
             sat.update(cd=cd, drag_area_m2=drag_area_m2)
         if enable_srp:
             sat.update(cr=cr, srp_area_m2=srp_area_m2)
-        fm = {"name": fm_name,
-              "gravity": {"degree": gravity_degree, "order": gravity_order, "file": gravity_file},
+        gravity = {"degree": gravity_degree, "order": gravity_order}
+        if gravity_file is not None:
+            gravity["file"] = gravity_file
+        fm = {"name": fm_name, "gravity": gravity,
               "third_bodies": list(third_bodies or []), "srp": enable_srp}
         if enable_drag:
             fm["drag"] = {"model": atmosphere_model}
@@ -387,7 +697,8 @@ class GmatSession:
         force_config = {
             "gravity_degree": gravity_degree,
             "gravity_order": gravity_order,
-            "gravity_file": gravity_file,
+            "gravity_file": gravity_file or mission.force_models[-1].gravity.model_for(
+                mission.central_body),
             "third_bodies": next(f.third_bodies for f in mission.force_models
                                  if f.name == fm_name),
             "enable_drag": enable_drag,
@@ -414,6 +725,7 @@ class GmatSession:
             "force_model": force_config,
         }
 
+    @_persisted
     def propagate(self, propagator_name: str, duration_sec: float = None,
                   stop_quantity: str = None, stop_value: float = None,
                   stop_apsis: str = None, stop_epoch: str = None,
@@ -447,20 +759,35 @@ class GmatSession:
         if backward:
             cmd["direction"] = "backward"
         timed = len(stops) == 1 and stops[0]["type"] == "duration"
+        start = epoch_to_jd(self._current_final()[sat_name].epoch_utc)
         if not timed:
+            if stop_epoch is not None:
+                # An epoch is always reached in the right direction: the guard that
+                # protects the other events must not cut the flight short.
+                days = epoch_to_jd(stops[-1]["epoch"]) - start
+                if days == 0 or (days < 0) != backward:
+                    raise ValueError(
+                        f"stop_epoch {stops[-1]['epoch']} is not "
+                        f"{'before' if backward else 'after'} the spacecraft's current epoch "
+                        f"{self._current_final()[sat_name].epoch_utc}"
+                        f"{'' if backward else ' (backward=True goes back in time)'}.")
+                max_days = max(max_days, abs(days) + 1.0)
             cmd["max_days"] = max_days
-            # How long it flies is only known after the run.
-            start = epoch_to_jd(self._results().final[sat_name].epoch_utc)
         draft, results = self._try(lambda d: d["sequence"].append(cmd))
         final = results.final[sat_name]
         if timed:
             flown = -duration_sec if backward else duration_sec
         else:
             flown = round((epoch_to_jd(final.epoch_utc) - start) * 86400.0, 3)
-        self._draft = draft
+        self._adopt(draft, results)
         self._record(entry, {"type": "propagate", "duration_sec": flown}, "propagated")
-        return {"name": sat_name, "duration_sec": flown, "epoch": final.epoch_utc,
-                **cartesian_to_keplerian(_cartesian(final))}
+        out = {"name": sat_name, "duration_sec": flown, "epoch": final.epoch_utc,
+               **self._kep(_cartesian(final))}
+        if not timed and abs(flown) >= max_days * 86400.0 - 1.0 and                 not (stop_epoch is not None and final.epoch_utc == stops[-1]["epoch"]):
+            out["warning"] = (
+                f"The stop condition was not met within max_days={max_days:g} days: the "
+                f"propagation was cut short by that safety bound. Raise max_days to go on.")
+        return out
 
     # --- Maneuvers ----------------------------------------------------------------
 
@@ -470,6 +797,7 @@ class GmatSession:
         prefix = "Burn" if kind == "maneuver" else "FiniteBurn"
         return f"{prefix}_{propagator_name}_{n + 1}"
 
+    @_persisted
     def apply_impulsive_burn(self, propagator_name: str, delta_v1_km_s: float,
                              delta_v2_km_s: float = 0.0, delta_v3_km_s: float = 0.0,
                              frame: str = "VNB") -> dict:
@@ -493,13 +821,14 @@ class GmatSession:
         draft, results = self._try(lambda d: d["sequence"].append({
             "type": "impulsive_burn", "name": burn_name, "spacecraft": sat_name,
             "frame": frame, "delta_v_km_s": dv}))
-        self._draft = draft
+        self._adopt(draft, results)
         self._record(entry, {"type": "maneuver", "burn_name": burn_name, "frame": frame,
                              "delta_v_km_s": dv, "at_elapsed_sec": self._elapsed(sat_name)},
                      "maneuvered")
         return {"name": sat_name, "burn_name": burn_name, "frame": frame,
                 "delta_v_km_s": dv, **_elements(results.final[sat_name])}
 
+    @_persisted
     def create_thruster(self, spacecraft_name: str, thruster_name: str = None,
                         thrust_n: float = 440.0, isp_s: float = 320.0,
                         fuel_mass_kg: float = 200.0,
@@ -536,6 +865,7 @@ class GmatSession:
             "fuel_mass_kg": fuel_mass_kg,
         }
 
+    @_persisted
     def apply_finite_burn(self, propagator_name: str, duration_sec: float,
                           direction: str = "prograde",
                           thruster_name: str = None,
@@ -587,8 +917,8 @@ class GmatSession:
         plan = fuel_plan(mission)[-1]
         if plan["effective_s"] == 0:
             raise ValueError(f"The tank of thruster '{thruster_name}' is empty.")
-        results = self._run(draft).results
-        self._draft = draft
+        results = self._advance(draft).results
+        self._adopt(draft, results)
 
         thr = mission.spacecraft_named(sat_name).thruster(thruster_name)
         final = results.final[sat_name]
@@ -612,7 +942,7 @@ class GmatSession:
             "fuel_used_kg": fuel_used,
             "fuel_remaining_kg": final.fuel_kg[thr.tank],
             "final_mass_kg": m1,
-            **cartesian_to_keplerian(_cartesian(final)),
+            **self._kep(_cartesian(final)),
         }
         if plan["effective_s"] < duration_sec:
             result["warning"] = (
@@ -621,6 +951,7 @@ class GmatSession:
             )
         return result
 
+    @_persisted
     def target_maneuver(self, propagator_name: str, goal_type: str,
                         goal_value: float, control: str = "prograde",
                         initial_guess_km_s: float = 0.1,
@@ -666,7 +997,7 @@ class GmatSession:
                 "best_delta_v_km_s": dv,
                 "best_residual": abs(goal.reached - goal_value),
             }
-        self._draft = draft
+        self._adopt(draft, results)
         dv_components = [0.0, 0.0, 0.0]
         dv_components[axis - 1] = dv
         self._record(entry, {"type": "maneuver", "burn_name": burn_name, "frame": "VNB",
@@ -693,8 +1024,9 @@ class GmatSession:
         spacecraft's current state (two-body Keplerian resolution).
         """
         sat_name = self._entry(propagator_name)["spacecraft_name"]
-        final = self._results().final[sat_name]
-        return {"propagator_name": propagator_name, **time_to_event(_cartesian(final), apsis)}
+        final = self._current_final()[sat_name]
+        return {"propagator_name": propagator_name,
+                **time_to_event(_cartesian(final), apsis, self._mu)}
 
     def get_parameters(self, spacecraft_name: str, quantities: list) -> dict:
         """
@@ -708,17 +1040,23 @@ class GmatSession:
                              "'beta_angle_deg'].")
         query = {"type": "report", "name": f"{QUERY_PREFIX}{spacecraft_name}",
                  "spacecraft": spacecraft_name, "fields": list(quantities), "at": "end"}
-        results = self._run(self._draft, extra_outputs=[query]).results
+        mission = self._rebased([], extra_outputs=[query])   # from the final state: no replay
+        if mission is None:
+            results = self._run(self._draft, extra_outputs=[query]).results
+        else:
+            results = self._checked(self.run_spec(mission)).results
         columns = results.reports[query["name"]].columns
         return {"name": spacecraft_name, "epoch": results.final[spacecraft_name].epoch_utc,
                 "values": {q: v[0] for q, v in columns.items()}}
 
-    def get_history(self, propagator_name: str) -> list:
+    def get_history(self, propagator_name: str, max_points: int = None) -> list:
         """
         Returns the sampled state history of the propagator's spacecraft
         (one point per integrator step, at most step_size_sec apart),
         enriched with derived quantities: altitude, scalar speed, Keplerian
-        elements.
+        elements. With max_points, evenly spaced samples (the first and the last
+        kept) are computed instead of all of them: a plot of a long mission does
+        not need hundreds of thousands of points.
         """
         entry = self._entry(propagator_name)
         sat_name = entry["spacecraft_name"]
@@ -730,21 +1068,32 @@ class GmatSession:
             )
         cols = report.columns
         jd0 = epoch_to_jd(self._epochs[sat_name])
+        elapsed = [round((epoch_to_jd(e) - jd0) * 86400.0, 3) for e in cols["epoch_utc"]]
+        rows = range(len(elapsed))
+        if max_points is not None and len(elapsed) > max_points:
+            stride = math.ceil(len(elapsed) / max_points)
+            keep = set(range(0, len(elapsed), stride)) | {len(elapsed) - 1}
+            # The burns stay on the plots: keep the last sample at each of their instants.
+            for event in entry["timeline"]:
+                if "at_elapsed_sec" in event:
+                    keep.add(max(bisect.bisect_right(elapsed, event["at_elapsed_sec"]) - 1, 0))
+            rows = sorted(keep)
         samples = []
-        for i, epoch in enumerate(cols["epoch_utc"]):
+        for i in rows:
+            epoch = cols["epoch_utc"][i]
             state = [cols[c][i] for c in HISTORY_FIELDS[1:]]
             r = math.sqrt(sum(x * x for x in state[:3]))
             samples.append({
-                "elapsed_sec": round((epoch_to_jd(epoch) - jd0) * 86400.0, 3),
+                "elapsed_sec": elapsed[i],
                 "position_km": state[:3],
                 "velocity_km_s": state[3:],
-                "altitude_km": r - EARTH_RADIUS_KM,
+                "altitude_km": r - self.central_radius_km,
                 "speed_km_s": math.sqrt(sum(v * v for v in state[3:])),
-                **cartesian_to_keplerian(state),
+                **self._kep(state),
             })
         return samples
 
-    def get_ground_track(self, propagator_name: str) -> list:
+    def get_ground_track(self, propagator_name: str, max_points: int = None) -> list:
         """
         Ground track (geocentric latitude/longitude) computed from the state
         history, rotating the Earth at the GMST.
@@ -753,7 +1102,10 @@ class GmatSession:
         GMST of the creation epoch (no nutation or polar motion, geocentric
         and not geodetic latitude), error ~ tenths of a degree.
         """
-        samples = self.get_history(propagator_name)
+        if self.central_body != "Earth":
+            raise ValueError(f"The ground track is only computed around the Earth (the "
+                             f"central body is {self.central_body}).")
+        samples = self.get_history(propagator_name, max_points)
         sat_name = self.propagators[propagator_name]["spacecraft_name"]
         gmst0 = gmst_rad(epoch_to_jd(self._epochs[sat_name]))
         track = []
@@ -773,7 +1125,7 @@ class GmatSession:
                 if entry["spacecraft_name"] == name and entry["timeline"]:
                     source = entry["last_state_source"]
             if source:
-                state = cartesian_to_keplerian(_cartesian(final))
+                state = self._kep(_cartesian(final))
             else:
                 source, state = "creation", _elements(final)
             satellites_report.append({"name": name, "epoch": final.epoch_utc,
@@ -862,5 +1214,10 @@ class GmatSession:
         return {"filename": filename, "satellites_exported": sats}
 
 
+def _default_state_file() -> str:
+    """$GMCP_SESSION_FILE, else output/_session.json; an empty variable turns saving off."""
+    return os.environ.get("GMCP_SESSION_FILE", os.path.join(PROJECT_DIR, "output", "_session.json"))
+
+
 # Single instance shared across the whole server (singleton).
-session = GmatSession()
+session = GmatSession(state_file=_default_state_file())

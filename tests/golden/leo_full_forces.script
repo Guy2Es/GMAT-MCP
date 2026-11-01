@@ -1,7 +1,7 @@
 % GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
 % Mission: LEO full force model
 % spec_version: 1, compiler: 2
-% spec_hash: 822a914f70a38897d01b0e9bf21c6ab905d6e59447438bd3f3b109bba8020ec4
+% spec_hash: 80e7dc68f20fd549b8c68b509d7f1ffa150f722274224d5e135121223b7b15f8
 
 Create Spacecraft Low;
 Low.DateFormat = UTCGregorian;

@@ -1,7 +1,7 @@
 % GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
 % Mission: SSO events and parameters
 % spec_version: 1, compiler: 2
-% spec_hash: 43e904ad5eb38b95819b56b360bc27699a183597343d20c42d83ba34d946fbcf
+% spec_hash: dae018495283c4b17b81f3b3d84a947af182c8158824076369bf3377a4bf30eb
 
 Create Spacecraft SSO;
 SSO.DateFormat = UTCGregorian;

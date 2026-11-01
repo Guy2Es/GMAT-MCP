@@ -11,7 +11,7 @@
           "type": "string"
         },
         "quantity": {
-          "description": "Quantity name, optionally '@' a body (default Earth), a coordinate system (default EarthMJ2000Eq) or a tank, e.g. 'sma_km', 'radius_km@Luna', 'raan_deg@EarthFixed', 'fuel_kg@Tank1'.",
+          "description": "Quantity name, optionally '@' a body (default: the mission's central body), a coordinate system (default: its MJ2000Eq, e.g. EarthMJ2000Eq) or a tank, e.g. 'sma_km', 'radius_km@Luna', 'raan_deg@EarthFixed', 'fuel_kg@Tank1'.",
           "maxLength": 100,
           "title": "Quantity",
           "type": "string"
@@ -45,7 +45,7 @@
     },
     "CartesianState": {
       "additionalProperties": false,
-      "description": "Position and velocity, Earth-centered.",
+      "description": "Position and velocity, centered on the mission's central body.",
       "properties": {
         "type": {
           "const": "cartesian",
@@ -71,13 +71,22 @@
           "type": "array"
         },
         "frame": {
-          "default": "EarthMJ2000Eq",
-          "enum": [
-            "EarthMJ2000Eq",
-            "TEME"
+          "anyOf": [
+            {
+              "enum": [
+                "EarthMJ2000Eq",
+                "LunaMJ2000Eq",
+                "TEME"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "title": "Frame",
-          "type": "string"
+          "default": null,
+          "description": "Defaults to the MJ2000Eq of the mission's central body; TEME is Earth only.",
+          "title": "Frame"
         }
       },
       "required": [
@@ -130,7 +139,7 @@
     },
     "Ephemeris": {
       "additionalProperties": false,
-      "description": "CCSDS OEM ephemeris, EarthMJ2000Eq.",
+      "description": "CCSDS OEM ephemeris, in the MJ2000Eq of the central body (EarthMJ2000Eq, LunaMJ2000Eq).",
       "properties": {
         "type": {
           "const": "ephemeris",
@@ -284,6 +293,7 @@
           "description": "Point-mass third bodies (DE405).",
           "items": {
             "enum": [
+              "Earth",
               "Luna",
               "Sun",
               "Mercury",
@@ -326,7 +336,7 @@
     },
     "Gravity": {
       "additionalProperties": false,
-      "description": "Earth gravity: degree 0 is the point mass.",
+      "description": "Gravity of the mission's central body: degree 0 is the point mass.",
       "properties": {
         "degree": {
           "default": 0,
@@ -349,14 +359,24 @@
           "title": "Order"
         },
         "file": {
-          "default": "JGM3",
-          "enum": [
-            "JGM2",
-            "JGM3",
-            "EGM96"
+          "anyOf": [
+            {
+              "enum": [
+                "JGM2",
+                "JGM3",
+                "EGM96",
+                "LP165P",
+                "GRGM900C"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "title": "File",
-          "type": "string"
+          "default": null,
+          "description": "Potential model. Earth: JGM2, JGM3 (default) or EGM96; Luna: LP165P (default) or GRGM900C.",
+          "title": "File"
         }
       },
       "title": "Gravity",
@@ -391,7 +411,7 @@
         },
         "frame": {
           "default": "VNB",
-          "description": "VNB, LVLH and MJ2000Eq axes are Earth-centered local frames; Inertial is EarthMJ2000Eq.",
+          "description": "VNB, LVLH and MJ2000Eq axes are local frames centered on the mission's central body; Inertial is its MJ2000Eq (EarthMJ2000Eq, LunaMJ2000Eq).",
           "enum": [
             "VNB",
             "LVLH",
@@ -421,7 +441,7 @@
     },
     "KeplerianState": {
       "additionalProperties": false,
-      "description": "Osculating Keplerian elements, Earth-centered, EarthMJ2000Eq.",
+      "description": "Osculating Keplerian elements around the mission's central body, in its MJ2000Eq.",
       "properties": {
         "type": {
           "const": "keplerian",
@@ -688,7 +708,7 @@
           ],
           "description": "Quantities, one column each (see core/spec/quantities.py).",
           "items": {
-            "description": "Quantity name, optionally '@' a body (default Earth), a coordinate system (default EarthMJ2000Eq) or a tank, e.g. 'sma_km', 'radius_km@Luna', 'raan_deg@EarthFixed', 'fuel_kg@Tank1'.",
+            "description": "Quantity name, optionally '@' a body (default: the mission's central body), a coordinate system (default: its MJ2000Eq, e.g. EarthMJ2000Eq) or a tank, e.g. 'sma_km', 'radius_km@Luna', 'raan_deg@EarthFixed', 'fuel_kg@Tank1'.",
             "maxLength": 100,
             "type": "string"
           },
@@ -831,7 +851,7 @@
     },
     "StopAltitude": {
       "additionalProperties": false,
-      "description": "Stops when the altitude above the Earth ellipsoid crosses a value.",
+      "description": "Stops when the altitude above the central body's ellipsoid crosses a value.",
       "properties": {
         "type": {
           "const": "altitude",
@@ -882,23 +902,30 @@
           "type": "string"
         },
         "body": {
-          "default": "Earth",
-          "description": "Apsis of the orbit around this body.",
-          "enum": [
-            "Earth",
-            "Luna",
-            "Sun",
-            "Mercury",
-            "Venus",
-            "Mars",
-            "Jupiter",
-            "Saturn",
-            "Uranus",
-            "Neptune",
-            "Pluto"
+          "anyOf": [
+            {
+              "enum": [
+                "Earth",
+                "Luna",
+                "Sun",
+                "Mercury",
+                "Venus",
+                "Mars",
+                "Jupiter",
+                "Saturn",
+                "Uranus",
+                "Neptune",
+                "Pluto"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "title": "Body",
-          "type": "string"
+          "default": null,
+          "description": "Apsis of the orbit around this body; defaults to the mission's central body.",
+          "title": "Body"
         },
         "spacecraft": {
           "anyOf": [
@@ -995,7 +1022,7 @@
           "type": "string"
         },
         "quantity": {
-          "description": "Quantity name, optionally '@' a body (default Earth), a coordinate system (default EarthMJ2000Eq) or a tank, e.g. 'sma_km', 'radius_km@Luna', 'raan_deg@EarthFixed', 'fuel_kg@Tank1'.",
+          "description": "Quantity name, optionally '@' a body (default: the mission's central body), a coordinate system (default: its MJ2000Eq, e.g. EarthMJ2000Eq) or a tank, e.g. 'sma_km', 'radius_km@Luna', 'raan_deg@EarthFixed', 'fuel_kg@Tank1'.",
           "maxLength": 100,
           "title": "Quantity",
           "type": "string"
@@ -1274,6 +1301,16 @@
     "description": {
       "default": "",
       "title": "Description",
+      "type": "string"
+    },
+    "central_body": {
+      "default": "Earth",
+      "description": "Body the whole mission orbits: orbital elements, gravity field, default coordinate system, altitudes and local burn frames are relative to it. Earth or Luna.",
+      "enum": [
+        "Earth",
+        "Luna"
+      ],
+      "title": "Central Body",
       "type": "string"
     },
     "epoch": {

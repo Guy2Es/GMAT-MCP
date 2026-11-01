@@ -281,3 +281,98 @@ def test_schema_file_is_up_to_date():
     with open(SCHEMA_PATH, encoding="utf-8") as f:
         assert f.read() == render_schema(), "run: python -m core.spec.schema"
     assert json.loads(render_schema())["title"] == "Mission"
+
+
+# --- Central body -------------------------------------------------------------------
+
+LUNA_STATE = {"type": "keplerian", "sma_km": 1843.2, "ecc": 0.04, "inc_deg": 90}
+
+
+def lunar(**patch):
+    """BASE around the Moon: a lunar orbit, the LP165P field, no drag."""
+    data = mission(central_body="Luna", spacecraft=[sat(state=LUNA_STATE)],
+                   force_models=[{"name": "FM", "gravity": {"degree": 50},
+                                  "third_bodies": ["Earth", "Sun"]}])
+    data.update(patch)
+    return data
+
+
+def test_central_body_defaults_to_earth_and_accepts_the_moon_alias():
+    assert load_mission(mission()).central_body == "Earth"
+    assert load_mission(lunar(central_body="Moon")).central_body == "Luna"
+
+
+def test_lunar_gravity_model_is_chosen_by_the_central_body():
+    g = load_mission(lunar()).force_models[0].gravity
+    assert g.model_for("Luna") == "LP165P" and g.potential_file("Luna") == "LP165P.cof"
+    assert g.model_for("Earth") == "JGM3"
+    fm = {"name": "FM", "gravity": {"degree": 360, "file": "GRGM900C"}}
+    grail = load_mission(lunar(force_models=[fm])).force_models[0].gravity
+    assert grail.potential_file("Luna") == "grgm900c.cof"
+
+
+@pytest.mark.parametrize("data, match", [
+    (lunar(force_models=[{"name": "FM", "gravity": {"degree": 4, "file": "JGM3"}}]),
+     r"force_models\[0\].gravity: The JGM3 model is not a Luna model"),
+    (mission(force_models=[{"name": "FM", "gravity": {"degree": 4, "file": "LP165P"}}]),
+     "not a Earth model"),
+    (lunar(force_models=[{"name": "FM", "gravity": {"degree": 166}}]), "exceeds the maximum"),
+    (lunar(force_models=[{"name": "FM", "third_bodies": ["Luna"]}]),
+     "Luna is the central body"),
+    (mission(force_models=[{"name": "FM", "third_bodies": ["Earth"]}]),
+     "Earth is the central body"),
+    (lunar(force_models=[{"name": "FM", "drag": {}}]), "only modelled around the Earth"),
+    (lunar(spacecraft=[sat(state={"type": "tle", "line1": TLE_ISS[0], "line2": TLE_ISS[1]})]),
+     "TLE describes an Earth orbit"),
+    (lunar(spacecraft=[sat(state={"type": "cartesian", "position_km": [1900, 0, 0],
+                                  "velocity_km_s": [0, 1.6, 0], "frame": "EarthMJ2000Eq"})]),
+     "does not belong to the central body Luna"),
+    (mission(spacecraft=[sat(state={"type": "cartesian", "position_km": [7000, 0, 0],
+                                    "velocity_km_s": [0, 7.5, 0], "frame": "LunaMJ2000Eq"})]),
+     "does not belong to the central body Earth"),
+    (mission(central_body="Mars"), "central_body"),
+])
+def test_central_body_rejections(data, match):
+    rejected(data, match)
+
+
+def test_cartesian_frame_defaults_to_the_central_bodys_inertial_frame():
+    state = {"type": "cartesian", "position_km": [1900, 0, 0], "velocity_km_s": [0, 1.6, 0]}
+    m = load_mission(lunar(spacecraft=[sat(state=state)]))
+    assert m.spacecraft[0].resolve_state(m.epoch, m.central_body)["frame"] == "LunaMJ2000Eq"
+    e = load_mission(mission(spacecraft=[sat(state=state)]))
+    assert e.spacecraft[0].resolve_state(e.epoch)["frame"] == "EarthMJ2000Eq"
+
+
+def test_quantities_default_to_the_central_body():
+    fields = ["sma_km@Luna", "sma_km@Earth", "inc_deg@LunaMJ2000Eq", "inc_deg@EarthMJ2000Eq",
+              "inc_deg@LunaFixed"]
+    out = load_mission(lunar(outputs=report(*fields)["outputs"])).outputs[0].fields
+    assert out == ["sma_km", "sma_km@Earth", "inc_deg", "inc_deg@EarthMJ2000Eq",
+                   "inc_deg@LunaFixed"]
+    # a bare name is the same quantity as its explicit central-body spelling
+    rejected(lunar(outputs=report("sma_km", "sma_km@Luna")["outputs"]), "duplicate fields")
+    # The same strings around the Earth keep their meaning...
+    assert load_mission(report("sma_km@Earth", "sma_km@Luna")).outputs[0].fields == [
+        "sma_km", "sma_km@Luna"]
+    # ...and a lunar frame is not available there.
+    rejected(report("inc_deg@LunaFixed"), "unknown coordinate system 'LunaFixed'")
+
+
+def test_lunar_mission_round_trips_and_hashes_apart_from_the_earth_one():
+    m = load_mission(lunar(outputs=report("sma_km", "radius_km@Earth")["outputs"]))
+    assert load_mission(dump_mission(m)) == m
+    assert spec_hash(m) != spec_hash(load_mission(mission()))
+
+
+def test_periapsis_below_the_lunar_surface_is_flagged():
+    low = {"type": "keplerian", "sma_km": 1800, "ecc": 0.1, "inc_deg": 90}
+    warnings = check(load_mission(lunar(spacecraft=[sat(state=low)])))
+    assert any("hits the Luna" in w for w in warnings)
+    assert check(load_mission(lunar())) == []   # no "reentry" notion around the Moon
+
+
+def test_lunar_cartesian_periapsis_uses_the_lunar_mu():
+    # A circular orbit at 1838 km: the Moon's mu makes it about 1.63 km/s.
+    state = {"type": "cartesian", "position_km": [1838.2, 0, 0], "velocity_km_s": [0, 1.633, 0]}
+    assert check(load_mission(lunar(spacecraft=[sat(state=state)]))) == []

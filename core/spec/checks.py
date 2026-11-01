@@ -4,8 +4,9 @@ Warnings that do not invalidate a spec (it is still runnable), and the
 propellant budget the compiler needs: GMAT refuses a negative tank mass,
 so a finite burn has to stop when its tank runs dry.
 """
-from core.astro import EARTH_RADIUS_KM, cartesian_to_keplerian, parse_tle
+from core.astro import EARTH_RADIUS_KM, MU, cartesian_to_keplerian, parse_tle
 from .mission import Mission, iter_commands
+from .quantities import GMAT_RADIUS_KM
 
 
 def fuel_plan(mission: Mission) -> list:
@@ -29,7 +30,7 @@ def fuel_plan(mission: Mission) -> list:
     return plan
 
 
-def _periapsis_radius_km(sc) -> float:
+def _periapsis_radius_km(sc, mu) -> float:
     st = sc.state
     if st.type == "keplerian":
         return st.sma_km * (1 - st.ecc)
@@ -38,21 +39,24 @@ def _periapsis_radius_km(sc) -> float:
         return tle["sma_km"] * (1 - tle["ecc"])
     # TEME and MJ2000Eq differ by a rotation of a fraction of a degree:
     # irrelevant for a periapsis radius.
-    kep = cartesian_to_keplerian(st.position_km + st.velocity_km_s)
+    kep = cartesian_to_keplerian(st.position_km + st.velocity_km_s, mu)
     return kep["sma_km"] * (1 - kep["ecc"])
 
 
 def check(mission: Mission) -> list:
     """Human-readable warnings: suspicious but valid inputs."""
     warnings = []
+    body = mission.central_body
+    radius = EARTH_RADIUS_KM if body == "Earth" else GMAT_RADIUS_KM[body]
+    mu = MU["Earth" if body == "Earth" else "Moon"]
     for i, sc in enumerate(mission.spacecraft):
-        rp = _periapsis_radius_km(sc)
-        if rp < EARTH_RADIUS_KM:
-            warnings.append(f"spacecraft[{i}] '{sc.name}': periapsis {rp - EARTH_RADIUS_KM:.1f} km "
-                            f"below the surface — the orbit hits the Earth.")
-        elif rp < EARTH_RADIUS_KM + 100:
+        rp = _periapsis_radius_km(sc, mu)
+        if rp < radius:
+            warnings.append(f"spacecraft[{i}] '{sc.name}': periapsis {rp - radius:.1f} km "
+                            f"below the surface — the orbit hits the {body}.")
+        elif body == "Earth" and rp < radius + 100:
             warnings.append(f"spacecraft[{i}] '{sc.name}': periapsis altitude "
-                            f"{rp - EARTH_RADIUS_KM:.1f} km, below 100 km (reentry).")
+                            f"{rp - radius:.1f} km, below 100 km (reentry).")
 
     for entry in fuel_plan(mission):
         if entry["effective_s"] < entry["requested_s"]:

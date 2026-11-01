@@ -6,11 +6,13 @@ known names, so that whoever wrote the spec (often an LLM) can fix it.
 """
 import hashlib
 import json
-from typing import Iterator, Literal, Union
+from typing import Annotated, Iterator, Literal, Union
 
-from pydantic import Field, model_validator
+from pydantic import BeforeValidator, Field, model_validator
 
-from .common import DEFAULT_EPOCH, BaseSpec, Epoch
+from .common import (
+    CENTRAL_BODIES, DEFAULT_CENTRAL_BODY, DEFAULT_EPOCH, BaseSpec, Epoch, normalize_body,
+)
 from .forces import ForceModel, Propagator
 from .outputs import Output
 from .quantities import parse_quantity
@@ -33,6 +35,11 @@ class Mission(BaseSpec):
     spec_version: Literal["1"] = SPEC_VERSION
     name: str = Field(min_length=1, max_length=100)
     description: str = ""
+    central_body: Annotated[Literal[CENTRAL_BODIES], BeforeValidator(normalize_body)] = Field(
+        DEFAULT_CENTRAL_BODY,
+        description="Body the whole mission orbits: orbital elements, gravity field, "
+                    "default coordinate system, altitudes and local burn frames are "
+                    "relative to it. Earth or Luna.")
     epoch: Epoch = Field(DEFAULT_EPOCH, description="Default initial epoch (UTC) of "
                                                     "the spacecraft.")
     spacecraft: list[Spacecraft] = Field(min_length=1)
@@ -46,7 +53,7 @@ class Mission(BaseSpec):
         errors = self._check_names()
         if not errors:
             self._name_commands()
-            errors = self._check_references()
+            errors = self._check_references() + self._check_central_body()
         if errors:
             raise ValueError("\n".join(errors))
         return self
@@ -114,7 +121,7 @@ class Mission(BaseSpec):
             return True
 
         def tank(path, quantity, sc):
-            q = parse_quantity(quantity)
+            q = parse_quantity(quantity, self.central_body)
             if q.quantity.depends == "tank":
                 ref(path, f"tank of '{sc.name}'", q.qualifier, [t.name for t in sc.tanks])
 
@@ -153,6 +160,30 @@ class Mission(BaseSpec):
                     tank(f"outputs[{i}].fields[{j}]", field, sats[out.spacecraft])
         return errors
 
+    def _check_central_body(self) -> list:
+        """What only exists around some bodies: gravity models, drag, TLE, TEME."""
+        errors, c = [], self.central_body
+        for i, fm in enumerate(self.force_models):
+            try:
+                fm.gravity.check_for(c)
+            except ValueError as e:
+                errors.append(f"force_models[{i}].gravity: {e}")
+            if c in fm.third_bodies:
+                errors.append(f"force_models[{i}].third_bodies: {c} is the central body, "
+                              f"its gravity is set by gravity (degree 0 = point mass).")
+            if fm.drag and c != "Earth":
+                errors.append(f"force_models[{i}].drag: only modelled around the Earth "
+                              f"(central_body is {c}).")
+        for i, sc in enumerate(self.spacecraft):
+            st = sc.state
+            if st.type == "tle" and c != "Earth":
+                errors.append(f"spacecraft[{i}].state: a TLE describes an Earth orbit "
+                              f"(central_body is {c}).")
+            elif st.type == "cartesian" and st.frame not in (None, f"{c}MJ2000Eq"):
+                errors.append(f"spacecraft[{i}].state.frame: '{st.frame}' does not belong to "
+                              f"the central body {c} (use {c}MJ2000Eq, or omit it).")
+        return errors
+
     def spacecraft_named(self, name: str) -> Spacecraft:
         return next(sc for sc in self.spacecraft if sc.name == name)
 
@@ -167,7 +198,9 @@ def load_mission(data: Union[dict, str, bytes]) -> Mission:
     if version != SPEC_VERSION:
         raise ValueError(f"Unsupported spec_version '{version}' (this engine reads "
                          f"'{SPEC_VERSION}').")
-    return Mission.model_validate(data)
+    # Quantities are canonicalized against the central body: they learn it here.
+    central = normalize_body(data.get("central_body", DEFAULT_CENTRAL_BODY))
+    return Mission.model_validate(data, context={"central_body": central})
 
 
 def dump_mission(mission: Mission) -> str:

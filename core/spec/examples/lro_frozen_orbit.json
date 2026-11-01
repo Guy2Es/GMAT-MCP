@@ -1,0 +1,22 @@
+{
+  "spec_version": "1",
+  "name": "LRO-like lunar orbit",
+  "description": "Polar lunar orbit like LRO's (about 30 x 180 km, inclination 90, argument of periapsis 270) with LP165P degree-50 gravity (mascons), Earth and Sun as third bodies and SRP. The initial elements are a starting point, not a tuned frozen orbit: over the 7 days reported, the eccentricity grows from 0.041 to 0.050 and the argument of periapsis drifts from 270 to 283 deg (checked in GMAT).",
+  "central_body": "Luna",
+  "spacecraft": [
+    {"name": "LRO", "state": {"type": "keplerian", "sma_km": 1843.2, "ecc": 0.0407, "inc_deg": 90.0, "raan_deg": 0.0, "aop_deg": 270.0, "ta_deg": 0.0},
+     "dry_mass_kg": 1000, "srp_area_m2": 10}
+  ],
+  "force_models": [
+    {"name": "FM_Luna", "gravity": {"degree": 50, "file": "LP165P"}, "third_bodies": ["Earth", "Sun"], "srp": true}
+  ],
+  "propagators": [
+    {"name": "Prop_LRO", "force_model": "FM_Luna", "initial_step_s": 30, "max_step_s": 300}
+  ],
+  "sequence": [
+    {"type": "propagate", "propagator": "Prop_LRO", "spacecraft": ["LRO"], "stop": {"type": "elapsed_days", "days": 7}}
+  ],
+  "outputs": [
+    {"type": "report", "name": "LRO_Frozen", "spacecraft": "LRO", "fields": ["elapsed_days", "sma_km", "ecc", "inc_deg", "aop_deg", "periapsis_radius_km", "apoapsis_radius_km"]}
+  ]
+}

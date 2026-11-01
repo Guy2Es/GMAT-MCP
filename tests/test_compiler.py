@@ -392,3 +392,86 @@ def test_no_targets_file_without_targets():
     c = compiled()
     assert "GMCP_Targets" not in c.script
     assert [f["kind"] for f in c.manifest["files"]] == ["final"]
+
+
+# --- Central body ---------------------------------------------------------------------
+
+def lunar_script(**patch) -> str:
+    data = dict(
+        central_body="Luna",
+        spacecraft=[sat(state={"type": "keplerian", "sma_km": 1843.2, "ecc": 0.04,
+                               "inc_deg": 90})],
+        force_models=[{"name": "FM", "gravity": {"degree": 50}, "third_bodies": ["Earth", "Sun"],
+                       "srp": True}])
+    data.update(patch)
+    return script(**data)
+
+
+def test_lunar_frames_are_defined_and_used():
+    s = lunar_script()
+    for line in ("Create CoordinateSystem LunaMJ2000Eq;", "LunaMJ2000Eq.Origin = Luna;",
+                 "LunaMJ2000Eq.Axes = MJ2000Eq;", "Create CoordinateSystem LunaFixed;",
+                 "LunaFixed.Axes = BodyFixed;", "Sat1.CoordinateSystem = LunaMJ2000Eq;"):
+        assert line in s
+    # defined before the spacecraft that uses them
+    assert s.index("Create CoordinateSystem LunaMJ2000Eq;") < s.index("Create Spacecraft")
+    assert "Luna" not in script()
+
+
+def test_lunar_force_model():
+    s = lunar_script()
+    for line in ("FM.CentralBody = Luna;", "FM.PrimaryBodies = {Luna};",
+                 "FM.PointMasses = {Earth, Sun};", "FM.GravityField.Luna.Degree = 50;",
+                 "FM.GravityField.Luna.Order = 50;",
+                 "FM.GravityField.Luna.PotentialFile = 'LP165P.cof';", "FM.SRP = On;"):
+        assert line in s
+    assert "GravityField.Earth" not in s
+    grail = lunar_script(force_models=[{"name": "FM", "gravity": {"degree": 100,
+                                                                   "file": "GRGM900C"}}])
+    assert "FM.GravityField.Luna.PotentialFile = 'grgm900c.cof';" in grail
+
+
+def test_lunar_point_mass_is_the_moon():
+    s = lunar_script(force_models=[{"name": "FM", "third_bodies": ["Earth"]}])
+    assert "FM.CentralBody = Luna;" in s and "FM.PointMasses = {Luna, Earth};" in s
+    assert "PrimaryBodies" not in s
+
+
+def test_lunar_burns_and_ephemerides_use_the_lunar_frame():
+    s = lunar_script(
+        sequence=[PROP, {"type": "impulsive_burn", "name": "In", "spacecraft": "Sat1",
+                         "frame": "Inertial", "delta_v_km_s": [0.01, 0, 0]},
+                  {"type": "impulsive_burn", "name": "Loc", "spacecraft": "Sat1",
+                   "delta_v_km_s": [0.01, 0, 0]}],
+        outputs=[{"type": "ephemeris", "name": "Oem", "spacecraft": "Sat1"}])
+    assert "In.CoordinateSystem = LunaMJ2000Eq;" in s
+    assert "Loc.Origin = Luna;" in s and "Loc.Axes = VNB;" in s
+    assert "Oem.CoordinateSystem = LunaMJ2000Eq;" in s
+    assert "EarthMJ2000Eq" not in s and "Origin = Earth" not in s
+
+
+def test_lunar_finite_burn_thruster_is_centered_on_the_moon():
+    s = lunar_script(sequence=[PROP, burn()])
+    assert ".Origin = Luna;" in s and ".Origin = Earth;" not in s
+
+
+def test_lunar_parameters_and_stops_are_relative_to_the_moon():
+    outputs = [{"type": "report", "name": "R", "spacecraft": "Sat1",
+                "fields": ["sma_km", "inc_deg", "radius_km@Earth", "inc_deg@LunaFixed"]}]
+    s = lunar_script(outputs=outputs, sequence=[
+        {"type": "propagate", "propagator": "Prop", "spacecraft": ["Sat1"],
+         "stop": [{"type": "apsis", "apsis": "periapsis"},
+                  {"type": "apsis", "apsis": "apoapsis", "body": "Earth"},
+                  {"type": "altitude", "altitude_km": 100}]}])
+    assert ("R.Add = {Sat1.Luna.SMA, Sat1.LunaMJ2000Eq.INC, Sat1.Earth.RMAG, "
+            "Sat1.LunaFixed.INC};") in s
+    # GMAT's bare Periapsis is the Earth's: around the Moon it has to be named.
+    assert "Sat1.Luna.Periapsis, Sat1.Apoapsis, Sat1.Luna.Altitude = 100" in s
+    assert "Sat1.Luna.TA" in s and "Sat1.LunaMJ2000Eq.X" in s
+
+
+def test_lunar_altitude_targets_use_the_lunar_radius():
+    goal = {"spacecraft": "Sat1", "quantity": "periapsis_altitude_km", "value": 30}
+    s = lunar_script(sequence=[target([goal])])
+    assert "Sat1.Luna.RadPer - 1738.2" in s and "Earth.RadPer" not in s
+    assert "Sat1.Earth.RadPer - 6378.1363" in script(sequence=[target([goal])])

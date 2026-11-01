@@ -33,7 +33,7 @@ class Report(BaseSpec):
 
 
 class Ephemeris(BaseSpec):
-    """CCSDS OEM ephemeris, EarthMJ2000Eq."""
+    """CCSDS OEM ephemeris, in the MJ2000Eq of the central body (EarthMJ2000Eq, LunaMJ2000Eq)."""
     type: Literal["ephemeris"]
     name: Name
     spacecraft: Name

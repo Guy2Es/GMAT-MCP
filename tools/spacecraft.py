@@ -38,7 +38,7 @@ def register_spacecraft_tools(mcp):
             ta_deg: Initial true anomaly, in degrees.
             epoch: UTCGregorian epoch (e.g. "01 Jan 2026 00:00:00.000").
             cartesian_state: Alternative to Keplerian elements — inertial state
-                [x, y, z, vx, vy, vz] in km and km/s (EarthMJ2000Eq frame).
+                [x, y, z, vx, vy, vz] in km and km/s (MJ2000Eq frame of the central body).
         """
         return session.create_spacecraft(
             name, sma_km, ecc, inc_deg, raan_deg, aop_deg, ta_deg,

@@ -15,7 +15,7 @@ def register_propagation_tools(mcp):
         integrator: str = "PrinceDormand78",
         gravity_degree: int = 0,
         gravity_order: int = None,
-        gravity_file: str = "JGM3",
+        gravity_file: str = None,
         third_bodies: list = None,
         enable_drag: bool = False,
         atmosphere_model: str = "MSISE90",
@@ -30,7 +30,8 @@ def register_propagation_tools(mcp):
         Creates a propagator (force model + integrator) for an
         already-created spacecraft.
 
-        By default the model is a simple Earth point-mass (2-body),
+        By default the model is a simple point-mass (2-body) of the mission's
+        central body (set_mission), Earth by default,
         consistent with the analytic calculations. Enrich the model according
         to the mission: J2+ harmonics mandatory for SSO/frozen orbits,
         third-bodies for GEO and interplanetary, drag for orbital lifetime in
@@ -42,14 +43,17 @@ def register_propagation_tools(mcp):
             integrator: "PrinceDormand78" (default), "RungeKutta89",
                 "RungeKutta68", "RungeKutta56", "PrinceDormand45",
                 "PrinceDormand853" or "AdamsBashforthMoulton".
-            gravity_degree: Degree of the Earth spherical harmonics.
+            gravity_degree: Degree of the central body's spherical harmonics.
                 0 (default) = simple point-mass; >=2 enables the field (J2 at
-                degree=2). Max 70 (JGM2/JGM3) or 360 (EGM96).
+                degree=2). Earth: max 70 (JGM2/JGM3) or 360 (EGM96). Luna: max
+                165 (LP165P) or 360 (GRGM900C, GRAIL); the lunar mascons need
+                degree 50 or more.
             gravity_order: Order of the harmonics (default = gravity_degree).
                 Set 0 to keep only the zonal terms (J2, J3...).
-            gravity_file: Potential model — "JGM3" (default), "JGM2" or
-                "EGM96".
-            third_bodies: List of perturbers among Luna, Sun, Mercury, Venus,
+            gravity_file: Potential model. Earth: "JGM3" (default), "JGM2" or
+                "EGM96". Luna: "LP165P" (default) or "GRGM900C".
+            third_bodies: List of perturbers (never the central body) among Earth
+                (around Luna), Luna, Sun, Mercury, Venus,
                 Mars, Jupiter, Saturn, Uranus, Neptune, Pluto, e.g.
                 ["Luna", "Sun"] ("Moon" accepted as an alias of "Luna").
             enable_drag: Enables atmospheric drag (lifetime / re-entry).
@@ -102,6 +106,13 @@ def register_propagation_tools(mcp):
         stop_epoch="02 Jan 2026 00:00:00.000"; stop_quantity="radius_km@Luna",
         stop_value=66000 (entering the Moon's sphere of influence).
 
+        Long propagations (weeks around the Moon with a high-degree field)
+        take minutes, more than the client waits. After ~45 s the call fails
+        with "still going": the run continues in the background and repeating
+        exactly the same call returns its result (get_job_status tells whether
+        it is still running). Do not change the arguments or start another
+        propagation meanwhile; or propagate in shorter steps.
+
         Args:
             propagator_name: Name of the propagator (created via create_propagator).
             duration_sec: Propagation duration in seconds (> 0, also backward).
@@ -112,7 +123,10 @@ def register_propagation_tools(mcp):
             stop_epoch: UTC epoch 'DD Mon YYYY HH:MM:SS.sss' (backward=True
                 to reach an earlier one).
             backward: Propagates back in time.
-            max_days: Safety bound for event conditions that never happen.
+            max_days: Safety bound (default 30) for conditions that may never
+                happen (apsis, quantity); it does not limit duration_sec, and
+                stop_epoch raises it by itself to reach its date. If a bound
+                cuts the propagation short, the answer carries a "warning".
         """
         return session.propagate(
             propagator_name, duration_sec=duration_sec, stop_quantity=stop_quantity,

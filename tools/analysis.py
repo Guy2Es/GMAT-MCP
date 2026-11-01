@@ -18,14 +18,13 @@ import matplotlib.pyplot as plt
 
 from mcp.server.fastmcp import Image
 
-from core.astro import EARTH_RADIUS_KM
 from gmat_session import session
 
 
 def _maneuver_points(propagator_name: str) -> list:
     """Returns [(burn_name, sample), ...] to mark the burns on the plots."""
     entry = session.propagators[propagator_name]
-    history = session.get_history(propagator_name)
+    history = session.get_history(propagator_name, max_points=PLOT_POINTS)
     points = []
     for t in entry["timeline"]:
         if t["type"] not in ("maneuver", "finite_burn"):
@@ -40,7 +39,10 @@ def _maneuver_points(propagator_name: str) -> list:
     return points
 
 
-def _decimate(samples: list, max_points: int = 5000) -> list:
+PLOT_POINTS = 5000   # a figure cannot show more; also the cost of the plot of a long mission
+
+
+def _decimate(samples: list, max_points: int = PLOT_POINTS) -> list:
     """
     Uniform subsampling for the plots only (export_data keeps everything):
     a 30-day run at 60 s is ~43k points, far more than a figure can show.
@@ -117,7 +119,7 @@ def register_analysis_tools(mcp):
                            interactive_html: bool = False):
         """
         Plots the orbital trajectory (or trajectories) in 3D around the
-        Earth, with markers at the maneuver points. The image is shown in the
+        mission's central body, with markers at the maneuver points. The image is shown in the
         chat and the PNG is saved on disk.
 
         Args:
@@ -135,21 +137,23 @@ def register_analysis_tools(mcp):
         if not propagator_names:
             raise ValueError("No propagator with a history — call propagate() first.")
 
-        all_series = {name: _decimate(session.get_history(name)) for name in propagator_names}
+        all_series = {name: _decimate(session.get_history(name, max_points=PLOT_POINTS))
+                      for name in propagator_names}
 
         fig = plt.figure(figsize=(9, 9))
         ax = fig.add_subplot(projection="3d")
 
-        # Earth sphere at the correct radius
+        # Sphere of the central body at the correct radius
+        radius_km = session.central_radius_km
         import numpy as np
         u = np.linspace(0, 2 * np.pi, 40)
         v = np.linspace(0, np.pi, 20)
-        xs = EARTH_RADIUS_KM * np.outer(np.cos(u), np.sin(v))
-        ys = EARTH_RADIUS_KM * np.outer(np.sin(u), np.sin(v))
-        zs = EARTH_RADIUS_KM * np.outer(np.ones_like(u), np.cos(v))
+        xs = radius_km * np.outer(np.cos(u), np.sin(v))
+        ys = radius_km * np.outer(np.sin(u), np.sin(v))
+        zs = radius_km * np.outer(np.ones_like(u), np.cos(v))
         ax.plot_surface(xs, ys, zs, color="steelblue", alpha=0.4, linewidth=0)
 
-        max_range = EARTH_RADIUS_KM
+        max_range = radius_km
         for name, samples in all_series.items():
             sat_name = session.propagators[name]["spacecraft_name"]
             x = [s["position_km"][0] for s in samples]
@@ -171,7 +175,7 @@ def register_analysis_tools(mcp):
         ax.set_xlabel("X (km)")
         ax.set_ylabel("Y (km)")
         ax.set_zlabel("Z (km)")
-        ax.set_title("Orbital trajectories (EarthMJ2000Eq)")
+        ax.set_title(f"Orbital trajectories ({session.central_body}MJ2000Eq)")
         ax.legend(loc="upper right", fontsize=8)
 
         png_path = session.resolve_path(filename)
@@ -202,7 +206,7 @@ def register_analysis_tools(mcp):
                         marker=dict(color="red", size=5, symbol="diamond"),
                         name="Maneuvers")
             pfig.update_layout(
-                title="Orbital trajectories (EarthMJ2000Eq)",
+                title=f"Orbital trajectories ({session.central_body}MJ2000Eq)",
                 scene=dict(aspectmode="data",
                            xaxis_title="X (km)", yaxis_title="Y (km)",
                            zaxis_title="Z (km)"))
@@ -229,7 +233,7 @@ def register_analysis_tools(mcp):
                 mission's folder.
             interactive_html: If True, additionally writes an interactive plotly .html.
         """
-        samples = _decimate(session.get_history(propagator_name))
+        samples = _decimate(session.get_history(propagator_name, max_points=PLOT_POINTS))
         t, t_label = _time_axis(samples)
         t_scale = 3600 if t_label.endswith("(h)") else 1
         burns = [(b, s["elapsed_sec"] / t_scale) for b, s in _maneuver_points(propagator_name)]
@@ -294,7 +298,7 @@ def register_analysis_tools(mcp):
                 mission's folder.
             interactive_html: If True, additionally writes an interactive plotly .html.
         """
-        track = _decimate(session.get_ground_track(propagator_name))
+        track = _decimate(session.get_ground_track(propagator_name, max_points=PLOT_POINTS))
         sat_name = session.propagators[propagator_name]["spacecraft_name"]
 
         # Segments cut at the date-line crossing, otherwise matplotlib

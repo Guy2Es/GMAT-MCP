@@ -24,6 +24,7 @@ RESERVED_NAMES = frozenset(name.casefold() for name in (
     "Earth", "Luna", "Moon", "Sun", "Mercury", "Venus", "Mars", "Jupiter",
     "Saturn", "Uranus", "Neptune", "Pluto", "SolarSystem", "SolarSystemBarycenter",
     "EarthMJ2000Eq", "EarthMJ2000Ec", "EarthFixed", "EarthICRF", "TEME",
+    "LunaMJ2000Eq", "LunaFixed",
     "DefaultDC", "DefaultProp", "DefaultSC",
     "Create", "GMAT", "BeginMissionSequence", "Propagate", "Maneuver",
     "BeginFiniteBurn", "EndFiniteBurn", "Target", "EndTarget", "Vary",
@@ -94,6 +95,10 @@ Vec3 = Annotated[list[float], Field(min_length=3, max_length=3)]
 # Bodies of GMAT's default solar system (planetary ephemeris DE405).
 BODIES = ("Earth", "Luna", "Sun", "Mercury", "Venus", "Mars", "Jupiter", "Saturn",
           "Uranus", "Neptune", "Pluto")
+
+# Bodies a mission can orbit: the whole mission is centered on one of them.
+CENTRAL_BODIES = ("Earth", "Luna")
+DEFAULT_CENTRAL_BODY = "Earth"
 
 # Usual spellings (LLMs write "Moon" or "SUN") mapped to GMAT body names.
 BODY_ALIASES = {"MOON": "Luna", "SOL": "Sun", **{b.upper(): b for b in BODIES}}

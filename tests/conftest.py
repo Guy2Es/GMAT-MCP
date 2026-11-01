@@ -15,6 +15,8 @@ import pytest
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_DIR)
+# The server's session is saved to disk; tests must neither read nor write the real one.
+os.environ["GMCP_SESSION_FILE"] = ""
 
 
 def pytest_configure(config):

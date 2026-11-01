@@ -5,7 +5,7 @@ qualified (central body or coordinate system) so that a script never
 depends on the spacecraft's own coordinate system, which is TEME for a TLE.
 """
 from core.astro import epoch_to_jd
-from core.spec.quantities import parse_quantity
+from core.spec.quantities import GMAT_RADIUS_KM, parse_quantity
 from core.spec.sequence import EVENT_STOPS
 
 # Columns of the final-state row written for every spacecraft (then one
@@ -32,12 +32,15 @@ def fmt(value) -> str:
     return repr(float(value))
 
 
-def parameter(quantity: str, s: str) -> str:
-    """GMAT parameter (or expression, for a derived quantity) of spacecraft s."""
-    ref = parse_quantity(quantity)
+def parameter(quantity: str, s: str, central: str = "Earth") -> str:
+    """
+    GMAT parameter (or expression, for a derived quantity) of spacecraft s;
+    a quantity with no body or coordinate system is relative to `central`.
+    """
+    ref = parse_quantity(quantity, central)
     q = ref.quantity
     if q.derived:
-        return q.gmat.format(s=s)
+        return q.gmat.format(s=s, body=central, radius=GMAT_RADIUS_KM[central])
     if q.depends:
         return f"{s}.{ref.qualifier}.{q.gmat}"
     return f"{s}.{q.gmat}"
@@ -54,28 +57,31 @@ def gmat_mjd(epoch: str) -> float:
     return midnight + (int(hh) * 3600 + int(mm) * 60 + float(ss)) / 86400.0
 
 
-def _stop(stop, s: str, sign: str) -> str:
+def _stop(stop, s: str, sign: str, central: str) -> str:
     if stop.type == "duration":
         return f"{s}.ElapsedSecs = {sign}{fmt(stop.seconds)}"
     if stop.type == "elapsed_days":
         return f"{s}.ElapsedDays = {sign}{fmt(stop.days)}"
     if stop.type == "apsis":
         event = "Apoapsis" if stop.apsis == "apoapsis" else "Periapsis"
-        return f"{s}.{event}" if stop.body == "Earth" else f"{s}.{stop.body}.{event}"
+        body = stop.body or central
+        # GMAT's bare Apoapsis/Periapsis is the Earth's, whatever the mission's
+        # central body: any other body has to be named.
+        return f"{s}.{event}" if body == "Earth" else f"{s}.{body}.{event}"
     if stop.type == "altitude":
-        return f"{s}.Earth.Altitude = {fmt(stop.altitude_km)}"
+        return f"{s}.{central}.Altitude = {fmt(stop.altitude_km)}"
     if stop.type == "parameter":
-        return f"{parameter(stop.quantity, s)} = {fmt(stop.value)}"
+        return f"{parameter(stop.quantity, s, central)} = {fmt(stop.value)}"
     if stop.type == "epoch":
         return f"{s}.UTCModJulian = {fmt(gmat_mjd(stop.epoch))}"
     raise ValueError(f"Unknown stop condition '{stop.type}'.")
 
 
-def stop_condition(cmd) -> str:
+def stop_condition(cmd, central: str = "Earth") -> str:
     """Body of the braces of a Propagate command: GMAT stops on the first one met."""
     sign = "-" if cmd.direction == "backward" else ""
     whose = [getattr(stop, "spacecraft", None) or cmd.spacecraft[0] for stop in cmd.stops]
-    stops = [_stop(stop, s, sign) for stop, s in zip(cmd.stops, whose)]
+    stops = [_stop(stop, s, sign, central) for stop, s in zip(cmd.stops, whose)]
     # An event may never happen: the elapsed-days guard bounds the propagation.
     if any(stop.type in EVENT_STOPS for stop in cmd.stops):
         stops.append(f"{whose[0]}.ElapsedDays = {sign}{fmt(cmd.max_days)}")

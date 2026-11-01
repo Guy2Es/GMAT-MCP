@@ -20,7 +20,7 @@ class ReportSeries(_Model):
 class OemSegment(_Model):
     metadata: dict[str, str]
     epochs: list[str]            # ISO UTC, as written in the file
-    states: list[list[float]]    # [x, y, z, vx, vy, vz], km and km/s, EME2000
+    states: list[list[float]]    # [x, y, z, vx, vy, vz], km and km/s, central body MJ2000Eq
 
 
 class Ephemeris(_Model):

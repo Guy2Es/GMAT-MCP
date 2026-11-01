@@ -6,31 +6,36 @@ from pydantic import BeforeValidator, Field, model_validator
 
 from .common import BODIES, BaseSpec, Name, normalize_body
 
-# Coefficient files shipped with GMAT (data/gravity/earth/) and their max degree.
+# Coefficient files shipped with GMAT (data/gravity/<body>/): model -> (file, max degree).
 GRAVITY_FILES = {
-    "JGM2": ("JGM2.cof", 70),
-    "JGM3": ("JGM3.cof", 70),
-    "EGM96": ("EGM96.cof", 360),
+    "Earth": {
+        "JGM2": ("JGM2.cof", 70),
+        "JGM3": ("JGM3.cof", 70),
+        "EGM96": ("EGM96.cof", 360),
+    },
+    "Luna": {
+        "LP165P": ("LP165P.cof", 165),
+        "GRGM900C": ("grgm900c.cof", 360),   # GRAIL, truncated to 360x360 by GMAT
+    },
 }
+DEFAULT_GRAVITY_FILE = {"Earth": "JGM3", "Luna": "LP165P"}
 
-ThirdBody = Annotated[Literal[BODIES[1:]], BeforeValidator(normalize_body)]
+ThirdBody = Annotated[Literal[BODIES], BeforeValidator(normalize_body)]
 
 INTEGRATORS = ("PrinceDormand78", "RungeKutta89", "RungeKutta68", "RungeKutta56",
                "PrinceDormand45", "PrinceDormand853", "AdamsBashforthMoulton")
 
 
 class Gravity(BaseSpec):
-    """Earth gravity: degree 0 is the point mass."""
+    """Gravity of the mission's central body: degree 0 is the point mass."""
     degree: int = Field(0, ge=0)
     order: Optional[int] = Field(None, ge=0, description="Defaults to the degree.")
-    file: Literal["JGM2", "JGM3", "EGM96"] = "JGM3"
+    file: Optional[Literal["JGM2", "JGM3", "EGM96", "LP165P", "GRGM900C"]] = Field(
+        None, description="Potential model. Earth: JGM2, JGM3 (default) or EGM96; "
+                          "Luna: LP165P (default) or GRGM900C.")
 
     @model_validator(mode="after")
-    def _within_file(self):
-        max_degree = GRAVITY_FILES[self.file][1]
-        if self.degree > max_degree:
-            raise ValueError(f"degree={self.degree} exceeds the maximum ({max_degree}) "
-                             f"of the {self.file} model.")
+    def _order(self):
         if self.order is not None and self.order > self.degree:
             raise ValueError(f"order={self.order} cannot exceed degree={self.degree}.")
         return self
@@ -38,6 +43,24 @@ class Gravity(BaseSpec):
     @property
     def effective_order(self) -> int:
         return self.degree if self.order is None else self.order
+
+    def model_for(self, central_body: str) -> str:
+        """The model name, the central body's default when none is given."""
+        return self.file or DEFAULT_GRAVITY_FILE[central_body]
+
+    def check_for(self, central_body: str) -> None:
+        """ValueError when the model does not exist for the body or the degree is too high."""
+        models = GRAVITY_FILES[central_body]
+        name = self.model_for(central_body)
+        if name not in models:
+            raise ValueError(f"The {name} model is not a {central_body} model "
+                             f"({central_body}: {', '.join(models)}).")
+        if self.degree > models[name][1]:
+            raise ValueError(f"degree={self.degree} exceeds the maximum ({models[name][1]}) "
+                             f"of the {name} model.")
+
+    def potential_file(self, central_body: str) -> str:
+        return GRAVITY_FILES[central_body][self.model_for(central_body)][0]
 
 
 class Drag(BaseSpec):

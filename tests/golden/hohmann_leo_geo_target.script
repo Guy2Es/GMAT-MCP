@@ -1,7 +1,7 @@
 % GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
 % Mission: Hohmann LEO to GEO by targeting
 % spec_version: 1, compiler: 2
-% spec_hash: 3accdfdbb32599874c2f6925bf5b0ccf663bafa8ddf81ef3d18882f466d96832
+% spec_hash: 5df8bc30c659f27dce103844022ae98fcdb80b706f13144a8dbd6ecfd0721cef
 
 Create Spacecraft GeoSat;
 GeoSat.DateFormat = UTCGregorian;

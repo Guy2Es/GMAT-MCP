@@ -5,29 +5,44 @@ behind each one.
 
 A quantity is written as a string, "<name>[@<qualifier>]":
   - a quantity that depends on a body (sma_km, altitude_km, radius_km...)
-    takes a body, Earth by default: "radius_km@Luna" is the distance to the
-    Moon's center;
+    takes a body, the mission's central body by default: "radius_km@Luna" is
+    the distance to the Moon's center;
   - one that depends on a frame (x_km, inc_deg, raan_deg...) takes a
-    coordinate system, EarthMJ2000Eq by default: "raan_deg@EarthFixed";
+    coordinate system, the central body's MJ2000Eq by default:
+    "raan_deg@EarthFixed";
   - fuel_kg takes the name of a tank of the spacecraft: "fuel_kg@Tank1".
 The canonical spelling (aliases resolved, default qualifier dropped) is also
-the name of the column in the results.
+the name of the column in the results. What the default is depends on the
+central body, which a quantity learns from the validation context
+({"central_body": ...}, set by load_mission); without one it is the Earth.
 """
 from dataclasses import dataclass
 from typing import Annotated, Optional
 
-from pydantic import AfterValidator, Field
+from pydantic import AfterValidator, Field, ValidationInfo
 
 from core.astro import check_identifier
-from .common import BODIES, normalize_body
+from .common import BODIES, DEFAULT_CENTRAL_BODY, normalize_body
 
-FRAMES = ("EarthMJ2000Eq", "EarthMJ2000Ec", "EarthFixed", "EarthICRF")
-DEFAULT_BODY = "Earth"
-DEFAULT_FRAME = "EarthMJ2000Eq"
+EARTH_FRAMES = ("EarthMJ2000Eq", "EarthMJ2000Ec", "EarthFixed", "EarthICRF")
+LUNA_FRAMES = ("LunaMJ2000Eq", "LunaFixed")   # defined by the compiler for a lunar mission
+FRAMES = EARTH_FRAMES + LUNA_FRAMES
+DEFAULT_BODY = DEFAULT_CENTRAL_BODY
+DEFAULT_FRAME = f"{DEFAULT_BODY}MJ2000Eq"
 
-# Equatorial radius of GMAT's Earth (not WGS-84's 6378.137 km). The script
-# cannot read Earth.EquatorialRadius in an expression, hence the constant.
+# Equatorial radius of GMAT's bodies (Earth is not WGS-84's 6378.137 km). The
+# script cannot read Earth.EquatorialRadius in an expression, hence the constants.
 GMAT_EARTH_RADIUS_KM = 6378.1363
+GMAT_RADIUS_KM = {"Earth": GMAT_EARTH_RADIUS_KM, "Luna": 1738.2}
+
+
+def default_frame(central_body: str) -> str:
+    return f"{central_body}MJ2000Eq"
+
+
+def frames_for(central_body: str) -> tuple:
+    """Coordinate systems a script can use: the Earth ones are built into GMAT."""
+    return FRAMES if central_body == "Luna" else EARTH_FRAMES
 
 # Achieve tolerance when none is given, by unit.
 _TOLERANCES = {"km": 1e-3, "km/s": 1e-6, "deg": 1e-5, "": 1e-7, "s": 1e-2, "days": 1e-7,
@@ -83,10 +98,10 @@ QUANTITIES = {q.name: q for q in (
     _Q("mean_motion_rad_s", "MM", "body", "rad/s", "mean motion"),
     _Q("apoapsis_radius_km", "RadApo", "body", "km", "apoapsis radius"),
     _Q("periapsis_radius_km", "RadPer", "body", "km", "periapsis radius"),
-    _Q("apoapsis_altitude_km", f"{{s}}.Earth.RadApo - {GMAT_EARTH_RADIUS_KM}", "", "km",
-       "apoapsis altitude above Earth's equatorial radius", derived=True),
-    _Q("periapsis_altitude_km", f"{{s}}.Earth.RadPer - {GMAT_EARTH_RADIUS_KM}", "", "km",
-       "periapsis altitude above Earth's equatorial radius", derived=True),
+    _Q("apoapsis_altitude_km", "{s}.{body}.RadApo - {radius}", "", "km",
+       "apoapsis altitude above the central body's equatorial radius", derived=True),
+    _Q("periapsis_altitude_km", "{s}.{body}.RadPer - {radius}", "", "km",
+       "periapsis altitude above the central body's equatorial radius", derived=True),
     _Q("apoapsis_speed_km_s", "VelApoapsis", "body", "km/s", "speed at apoapsis"),
     _Q("periapsis_speed_km_s", "VelPeriapsis", "body", "km/s", "speed at periapsis"),
     _Q("semilatus_rectum_km", "SemilatusRectum", "body", "km", "semi-latus rectum"),
@@ -118,17 +133,19 @@ class QuantityRef:
     """A parsed quantity string."""
     quantity: Quantity
     qualifier: str       # body, frame or tank; "" when the quantity takes none
+    central_body: str = DEFAULT_CENTRAL_BODY
 
     @property
     def name(self) -> str:
-        """Canonical spelling: the default body or frame is left out."""
-        default = {"body": DEFAULT_BODY, "frame": DEFAULT_FRAME}.get(self.quantity.depends, "")
+        """Canonical spelling: the central body's default body or frame is left out."""
+        default = {"body": self.central_body,
+                   "frame": default_frame(self.central_body)}.get(self.quantity.depends, "")
         if self.qualifier == default:
             return self.quantity.name
         return f"{self.quantity.name}@{self.qualifier}"
 
 
-def parse_quantity(text: str) -> QuantityRef:
+def parse_quantity(text: str, central_body: str = DEFAULT_CENTRAL_BODY) -> QuantityRef:
     """'raan_deg@EarthFixed' -> QuantityRef; ValueError with the choices otherwise."""
     if not isinstance(text, str):
         raise ValueError("A quantity is a string such as 'sma_km' or 'radius_km@Luna'.")
@@ -137,26 +154,26 @@ def parse_quantity(text: str) -> QuantityRef:
     if q is None:
         raise ValueError(f"Unknown quantity '{name}' (known: {', '.join(QUANTITIES)}).")
     if q.depends == "body":
-        qualifier = normalize_body(qualifier) if sep else DEFAULT_BODY
+        qualifier = normalize_body(qualifier) if sep else central_body
         if qualifier not in BODIES:
             raise ValueError(f"'{text}': unknown body '{qualifier}' (bodies: {', '.join(BODIES)}).")
     elif q.depends == "frame":
-        qualifier = qualifier if sep else DEFAULT_FRAME
-        if qualifier not in FRAMES:
+        qualifier = qualifier if sep else default_frame(central_body)
+        if qualifier not in frames_for(central_body):
             raise ValueError(f"'{text}': unknown coordinate system '{qualifier}' "
-                             f"(coordinate systems: {', '.join(FRAMES)}).")
+                             f"(coordinate systems: {', '.join(frames_for(central_body))}).")
     elif q.depends == "tank":
         if not sep:
             raise ValueError(f"'{text}': say which tank, e.g. 'fuel_kg@Tank1'.")
         check_identifier(qualifier)
     elif sep:
         raise ValueError(f"'{text}': {name} takes no body, coordinate system or tank.")
-    return QuantityRef(q, qualifier if q.depends else "")
+    return QuantityRef(q, qualifier if q.depends else "", central_body)
 
 
 def _canonical(context: str):
-    def check(text: str) -> str:
-        ref = parse_quantity(text)
+    def check(text: str, info: ValidationInfo) -> str:
+        ref = parse_quantity(text, (info.context or {}).get("central_body", DEFAULT_CENTRAL_BODY))
         q = ref.quantity
         if q.text and context != "report":
             raise ValueError(f"'{text}' is a text epoch: use mjd_utc (or elapsed_s) to "
@@ -168,8 +185,9 @@ def _canonical(context: str):
     return check
 
 
-_DESCRIPTION = ("Quantity name, optionally '@' a body (default Earth), a coordinate "
-                "system (default EarthMJ2000Eq) or a tank, e.g. 'sma_km', "
+_DESCRIPTION = ("Quantity name, optionally '@' a body (default: the mission's central "
+                "body), a coordinate system (default: its MJ2000Eq, e.g. EarthMJ2000Eq) "
+                "or a tank, e.g. 'sma_km', "
                 "'radius_km@Luna', 'raan_deg@EarthFixed', 'fuel_kg@Tank1'.")
 
 ReportQuantity = Annotated[str, Field(max_length=100, description=_DESCRIPTION),
@@ -182,8 +200,8 @@ TargetQuantity = Annotated[str, Field(max_length=100, description=_DESCRIPTION),
 
 def describe_quantities() -> list:
     """The registry as plain data (list_parameters tool, docs)."""
-    takes = {"body": f"body (default {DEFAULT_BODY})",
-             "frame": f"coordinate system (default {DEFAULT_FRAME})",
+    takes = {"body": "body (default: the central body)",
+             "frame": "coordinate system (default: the central body's MJ2000Eq)",
              "tank": "tank (required)", "": None}
     return [{"name": q.name, "unit": q.unit, "description": q.description,
              "qualifier": takes[q.depends],

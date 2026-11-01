@@ -25,14 +25,15 @@ class StopApsis(BaseSpec):
     """Stops at the next apoapsis or periapsis."""
     type: Literal["apsis"]
     apsis: Literal["apoapsis", "periapsis"]
-    body: Annotated[Literal[BODIES], BeforeValidator(normalize_body)] = Field(
-        "Earth", description="Apsis of the orbit around this body.")
+    body: Optional[Annotated[Literal[BODIES], BeforeValidator(normalize_body)]] = Field(
+        None, description="Apsis of the orbit around this body; defaults to the "
+                          "mission's central body.")
     spacecraft: Optional[Name] = Field(
         None, description="Whose apsis; defaults to the first propagated spacecraft.")
 
 
 class StopAltitude(BaseSpec):
-    """Stops when the altitude above the Earth ellipsoid crosses a value."""
+    """Stops when the altitude above the central body's ellipsoid crosses a value."""
     type: Literal["altitude"]
     altitude_km: float
     spacecraft: Optional[Name] = Field(
@@ -99,8 +100,9 @@ class ImpulsiveBurn(BaseSpec):
                                                    "when a target varies this burn.")
     spacecraft: Name
     frame: Literal["VNB", "LVLH", "MJ2000Eq", "Inertial"] = Field(
-        "VNB", description="VNB, LVLH and MJ2000Eq axes are Earth-centered local "
-                           "frames; Inertial is EarthMJ2000Eq.")
+        "VNB", description="VNB, LVLH and MJ2000Eq axes are local frames centered on the "
+                           "mission's central body; Inertial is its MJ2000Eq "
+                           "(EarthMJ2000Eq, LunaMJ2000Eq).")
     delta_v_km_s: Vec3
 
 

@@ -48,9 +48,9 @@ def test_the_server_lists_its_tools():
     async def scenario(session):
         return [t.name for t in (await session.list_tools()).tools]
     names = mcp_client(scenario)
-    assert len(names) == 37
+    assert len(names) == 38
     assert {"get_mission_spec", "run_mission", "target_maneuver", "export_script",
-            "list_parameters", "get_parameters"} <= set(names)
+            "list_parameters", "get_parameters", "get_job_status"} <= set(names)
 
 
 @pytest.mark.gmat

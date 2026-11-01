@@ -28,8 +28,8 @@ def register_maneuver_tools(mcp):
             delta_v3_km_s: Third component of the delta-v, in km/s.
             frame: Delta-v frame -- "VNB" (prograde/normal/binormal,
                 default; positive Element1 = prograde), "LVLH", "MJ2000Eq"
-                (these three in an Earth-centered local frame), or "Inertial"
-                (delta-v expressed directly in EarthMJ2000Eq).
+                (these three in a local frame centered on the central body), or "Inertial"
+                (delta-v expressed directly in the central body's MJ2000Eq).
         """
         return session.apply_impulsive_burn(
             propagator_name, delta_v1_km_s, delta_v2_km_s, delta_v3_km_s, frame

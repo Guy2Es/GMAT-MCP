@@ -1,5 +1,6 @@
 # tests/test_compiler_gmat.py
 """Compiled scripts run in GMAT and land on the expected numbers."""
+import copy
 import json
 import math
 import os
@@ -7,7 +8,7 @@ from datetime import datetime
 
 import pytest
 
-from core.astro import EARTH_MU_KM3_S2, tle_state_teme
+from core.astro import EARTH_MU_KM3_S2, MU, tle_state_teme
 from core.compiler import compile_mission
 from core.compiler.__main__ import EXAMPLES_DIR
 from core.spec import load_mission
@@ -69,7 +70,8 @@ def test_examples_run(gmat_script, tmp_path, name):
     c, files = run(gmat_script, tmp_path, example(name))
     final = rows(c, files, "final")
     assert [r["spacecraft"] for r in final] == [sc["name"] for sc in example(name)["spacecraft"]]
-    assert all(r["sma_km"] > 6378 for r in final)
+    radius = {"Earth": 6378, "Luna": 1738}[example(name).get("central_body", "Earth")]
+    assert all(r["sma_km"] > radius for r in final)
     for f in c.manifest["files"]:
         assert f["file"] in files
 
@@ -286,3 +288,96 @@ def test_awkward_sequence_runs_and_reports_no_solver_pass(gmat_script, tmp_path)
     assert files["E.oem"].count("META_START") >= 3 and "CCSDS_OEM_VERS" in files["EI.oem"]
     (final,) = rows(c, files, "final")
     assert final["fuel_kg@T"] == pytest.approx(5 - 30 * 440 / (320 * 9.81), abs=1e-9)
+
+
+# --- Central body: the Moon ------------------------------------------------------------
+
+LUNAR = {
+    "name": "Lunar", "central_body": "Luna",
+    "spacecraft": [{"name": "L", "state": {"type": "keplerian", "sma_km": 1843.2, "ecc": 0.04,
+                                           "inc_deg": 90, "aop_deg": 270}}],
+    "force_models": [{"name": "FM"}],
+    "propagators": [{"name": "P", "force_model": "FM", "max_step_s": 300}],
+}
+
+
+def lunar(**patch) -> dict:
+    return dict(copy.deepcopy(LUNAR), **patch)
+
+
+def utc(text: str) -> datetime:
+    return datetime.strptime(text, "%d %b %Y %H:%M:%S.%f")
+
+
+def test_lunar_point_mass_uses_the_moons_mu(gmat_script, tmp_path):
+    # From the apoapsis to the next periapsis: half a Keplerian period around the Moon.
+    state = dict(LUNAR["spacecraft"][0]["state"], ta_deg=180)
+    spec = lunar(spacecraft=[{"name": "L", "state": state}],
+                 sequence=[{"type": "propagate", "propagator": "P", "spacecraft": ["L"],
+                            "stop": {"type": "apsis", "apsis": "periapsis"}}])
+    c, files = run(gmat_script, tmp_path, spec)
+    (final,) = rows(c, files, "final")
+    flown = (utc(final["epoch_utc"]) - utc("01 Jan 2026 00:00:00.000")).total_seconds()
+    assert flown == pytest.approx(math.pi * math.sqrt(1843.2 ** 3 / MU["Moon"]), rel=1e-6)
+    # Elements are lunar: the same orbit around the Earth would be a different radius.
+    assert final["sma_km"] == pytest.approx(1843.2, abs=1e-6)
+    assert math.hypot(final["x_km"], final["y_km"], final["z_km"]) == pytest.approx(
+        1843.2 * (1 - 0.04), abs=1e-3)
+
+
+def test_lunar_gravity_field_perturbs_the_orbit(gmat_script, tmp_path):
+    sat = LUNAR["spacecraft"][0]
+    spec = lunar(
+        spacecraft=[dict(sat, name="Point"), dict(sat, name="Field")],
+        force_models=[{"name": "FMp"}, {"name": "FMf", "gravity": {"degree": 50}}],
+        propagators=[{"name": "Pp", "force_model": "FMp", "max_step_s": 300},
+                     {"name": "Pf", "force_model": "FMf", "max_step_s": 300}],
+        sequence=[{"type": "propagate", "propagator": "Pp", "spacecraft": ["Point"],
+                   "stop": {"type": "elapsed_days", "days": 1}},
+                  {"type": "propagate", "propagator": "Pf", "spacecraft": ["Field"],
+                   "stop": {"type": "elapsed_days", "days": 1}}])
+    c, files = run(gmat_script, tmp_path, spec)
+    point, field = rows(c, files, "final")
+    assert point["aop_deg"] == pytest.approx(270, abs=1e-6)
+    assert abs(field["aop_deg"] - 270) > 0.1   # the mascons turn the line of apsides
+    assert abs(field["ecc"] - 0.04) > 1e-4
+
+
+def test_lunar_body_fixed_frame_and_quantities(gmat_script, tmp_path):
+    fields = ["elapsed_s", "latitude_deg", "longitude_deg", "radius_km", "inc_deg@LunaFixed"]
+    spec = lunar(
+        sequence=[{"type": "propagate", "propagator": "P", "spacecraft": ["L"],
+                   "stop": {"type": "duration", "seconds": 7200}}],
+        outputs=[{"type": "report", "name": "R", "spacecraft": "L", "fields": fields},
+                 {"type": "ephemeris", "name": "E", "spacecraft": "L"}])
+    c, files = run(gmat_script, tmp_path, spec)
+    rs = report(files, "R.txt")
+    assert len(rs) > 10
+    for r in rs:
+        assert -90 <= float(r["L.Luna.Latitude"]) <= 90
+        assert 1843.2 * 0.96 - 1e-6 <= float(r["L.Luna.RMAG"]) <= 1843.2 * 1.04 + 1e-6
+        assert 0 <= float(r["L.LunaFixed.INC"]) <= 180
+    # GMAT names the axes EME2000 in an OEM; what matters is the Moon-centered origin.
+    assert "CENTER_NAME          = Moon" in files["E.oem"]
+
+
+def test_lunar_target_with_a_local_burn_and_the_lunar_radius(gmat_script, tmp_path):
+    r1, goal_alt = 1838.2, 200.0
+    circular = {"type": "keplerian", "sma_km": r1, "ecc": 0, "inc_deg": 90}
+    spec = lunar(
+        spacecraft=[{"name": "L", "state": circular}],
+        sequence=[{"type": "target", "name": "DC",
+                   "body": [{"type": "impulsive_burn", "name": "B", "spacecraft": "L",
+                             "delta_v_km_s": [0, 0, 0]}],
+                   "vary": [{"burn": "B", "initial_km_s": 0.05}],
+                   "achieve": [{"spacecraft": "L", "quantity": "apoapsis_altitude_km",
+                                "value": goal_alt}]}])
+    c, files = run(gmat_script, tmp_path, spec)
+    (target,) = rows(c, files, "targets")
+    assert target["achieve:0"] == pytest.approx(goal_alt, abs=1e-3)
+    r2 = 1738.2 + goal_alt   # the altitude is above the Moon's radius, not the Earth's
+    at = (r1 + r2) / 2
+    dv = math.sqrt(MU["Moon"] * (2 / r1 - 1 / at)) - math.sqrt(MU["Moon"] / r1)
+    assert target["vary:B.1"] == pytest.approx(dv, abs=2e-6)
+    (final,) = rows(c, files, "final")
+    assert final["sma_km"] == pytest.approx(at, abs=2e-3)

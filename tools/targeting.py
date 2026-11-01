@@ -25,7 +25,9 @@ def register_targeting_tools(mcp):
         differential corrector (a native Target/Vary/Achieve sequence, VNB
         frame), then applies the converged maneuver. The Target sequence is
         kept in the mission and in the exported .script. If it does not
-        converge, nothing is applied and an "error" is returned.
+        converge, nothing is applied and an "error" is returned. If the run
+        is still going after ~45 s, repeat the same call to get its result
+        (see propagate).
 
         Example: from a circular LEO orbit, target
         goal_type="apoapsis_radius_km", goal_value=42164 to find the prograde

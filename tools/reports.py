@@ -16,10 +16,11 @@ def register_report_tools(mcp):
         stop_quantity of propagate, the goal_type of target_maneuver), with
         their unit and what they can be used for.
 
-        A quantity that depends on a body takes "@<body>" (default Earth):
+        A quantity that depends on a body takes "@<body>" (default: the mission's
+        central body):
         "radius_km@Luna" is the distance to the Moon's center. One that
-        depends on a frame takes "@<coordinate system>" (default
-        EarthMJ2000Eq): "raan_deg@EarthFixed". fuel_kg takes "@<tank>".
+        depends on a frame takes "@<coordinate system>" (default: the
+        central body's MJ2000Eq, e.g. EarthMJ2000Eq or LunaMJ2000Eq): "raan_deg@EarthFixed". fuel_kg takes "@<tank>".
         """
         return {"quantities": describe_quantities(), "bodies": list(BODIES),
                 "coordinate_systems": list(FRAMES)}
