@@ -44,6 +44,8 @@ class LocalBackend:
         env = _env(fault)
         # Without GMAT_INSTALL the worker falls back on the checkout's load_gmat.py.
         env["PYTHONPATH"] = os.pathsep.join(p for p in (PROJECT_DIR, env.get("PYTHONPATH")) if p)
+        if sys.platform == "win32":   # GMAT misreads absolute paths when a client drops OS
+            env.setdefault("OS", "Windows_NT")
         enforced = {"timeout": True, "memory": sys.platform != "win32"}
 
         def limit_memory():   # runs in the child, before exec (POSIX only)

@@ -5,6 +5,7 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -76,6 +77,16 @@ def test_bad_gmat_install_is_a_failure(tmp_path, monkeypatch):
     monkeypatch.setenv("GMAT_INSTALL", str(tmp_path / "no_gmat"))
     res = run_script("BeginMissionSequence;\n", tmp_path / "job")
     assert res.status == JobStatus.FAILED and "setup failed" in res.reason
+
+
+@pytest.mark.gmat
+@pytest.mark.skipif(sys.platform != "win32", reason="OS only matters on Windows")
+def test_run_without_the_os_variable(tmp_path, monkeypatch):
+    # MCP clients start the server with a reduced environment that drops OS.
+    monkeypatch.delenv("OS", raising=False)
+    job = run_mission(SIMPLE, tmp_path)
+    assert job.run.ok, job.run.log_tail
+    assert job.results.final["S"].sma_km > 6378
 
 
 @pytest.mark.gmat
