@@ -4,53 +4,19 @@ How each spec quantity is spelled in a GMAT script. Parameters are always
 qualified (central body or coordinate system) so that a script never
 depends on the spacecraft's own coordinate system, which is TEME for a TLE.
 """
-
-# Report fields -> GMAT parameter, "{s}" being the spacecraft.
-REPORT_PARAMS = {
-    "epoch_utc": "{s}.UTCGregorian",
-    "elapsed_s": "{s}.ElapsedSecs",
-    "x_km": "{s}.EarthMJ2000Eq.X",
-    "y_km": "{s}.EarthMJ2000Eq.Y",
-    "z_km": "{s}.EarthMJ2000Eq.Z",
-    "vx_km_s": "{s}.EarthMJ2000Eq.VX",
-    "vy_km_s": "{s}.EarthMJ2000Eq.VY",
-    "vz_km_s": "{s}.EarthMJ2000Eq.VZ",
-    "sma_km": "{s}.Earth.SMA",
-    "ecc": "{s}.Earth.ECC",
-    "inc_deg": "{s}.EarthMJ2000Eq.INC",
-    "raan_deg": "{s}.EarthMJ2000Eq.RAAN",
-    "aop_deg": "{s}.EarthMJ2000Eq.AOP",
-    "ta_deg": "{s}.Earth.TA",
-    "altitude_km": "{s}.Earth.Altitude",
-    "total_mass_kg": "{s}.TotalMass",
-}
+from core.astro import epoch_to_jd
+from core.spec.quantities import parse_quantity
+from core.spec.sequence import EVENT_STOPS
 
 # Columns of the final-state row written for every spacecraft (then one
-# "fuel_kg:<tank>" column per tank).
+# "fuel_kg@<tank>" column per tank).
 FINAL_FIELDS = [
     "epoch_utc", "x_km", "y_km", "z_km", "vx_km_s", "vy_km_s", "vz_km_s",
     "sma_km", "ecc", "inc_deg", "raan_deg", "aop_deg", "ta_deg", "total_mass_kg",
 ]
 
-# Achieve quantities that are a GMAT parameter as such.
-TARGET_PARAMS = {
-    "apoapsis_radius_km": "{s}.Earth.RadApo",
-    "periapsis_radius_km": "{s}.Earth.RadPer",
-    "sma_km": "{s}.Earth.SMA",
-    "ecc": "{s}.Earth.ECC",
-    "period_sec": "{s}.Earth.OrbitPeriod",
-    "inc_deg": "{s}.EarthMJ2000Eq.INC",
-}
-
-# Equatorial radius of GMAT's Earth (not WGS-84's 6378.137 km). The script
-# cannot read Earth.EquatorialRadius in an expression, hence the constant.
-GMAT_EARTH_RADIUS_KM = 6378.1363
-
-# Altitudes have no GMAT parameter: a variable is computed from the radius.
-ALTITUDE_GOALS = {
-    "apoapsis_altitude_km": f"{{s}}.Earth.RadApo - {GMAT_EARTH_RADIUS_KM}",
-    "periapsis_altitude_km": f"{{s}}.Earth.RadPer - {GMAT_EARTH_RADIUS_KM}",
-}
+# GMAT's modified Julian date is JD - 2430000 (not the usual JD - 2400000.5).
+GMAT_MJD_OFFSET = 2430000.0
 
 # Bounds written when a Vary gives none: GMAT's default Lower is 0, which
 # would forbid a negative delta-v.
@@ -66,18 +32,51 @@ def fmt(value) -> str:
     return repr(float(value))
 
 
-def stop_condition(stop, default_sc: str, max_days: float) -> str:
-    """Body of the braces of a Propagate command."""
-    s = getattr(stop, "spacecraft", None) or default_sc
+def parameter(quantity: str, s: str) -> str:
+    """GMAT parameter (or expression, for a derived quantity) of spacecraft s."""
+    ref = parse_quantity(quantity)
+    q = ref.quantity
+    if q.derived:
+        return q.gmat.format(s=s)
+    if q.depends:
+        return f"{s}.{ref.qualifier}.{q.gmat}"
+    return f"{s}.{q.gmat}"
+
+
+def gmat_mjd(epoch: str) -> float:
+    """
+    UTCGregorian epoch -> GMAT UTCModJulian. Midnight is exact in a double,
+    the time of day is added after the offset to keep the sub-millisecond.
+    """
+    date, time = epoch.rsplit(" ", 1)
+    hh, mm, ss = time.split(":")
+    midnight = epoch_to_jd(f"{date} 00:00:00.000") - GMAT_MJD_OFFSET
+    return midnight + (int(hh) * 3600 + int(mm) * 60 + float(ss)) / 86400.0
+
+
+def _stop(stop, s: str, sign: str) -> str:
     if stop.type == "duration":
-        return f"{s}.ElapsedSecs = {fmt(stop.seconds)}"
+        return f"{s}.ElapsedSecs = {sign}{fmt(stop.seconds)}"
     if stop.type == "elapsed_days":
-        return f"{s}.ElapsedDays = {fmt(stop.days)}"
-    # Event stops: GMAT stops on the first condition met, the elapsed-days
-    # guard bounds an event that never happens.
-    guard = f"{s}.ElapsedDays = {fmt(max_days)}"
+        return f"{s}.ElapsedDays = {sign}{fmt(stop.days)}"
     if stop.type == "apsis":
-        return f"{s}.{'Apoapsis' if stop.apsis == 'apoapsis' else 'Periapsis'}, {guard}"
+        event = "Apoapsis" if stop.apsis == "apoapsis" else "Periapsis"
+        return f"{s}.{event}" if stop.body == "Earth" else f"{s}.{stop.body}.{event}"
     if stop.type == "altitude":
-        return f"{s}.Earth.Altitude = {fmt(stop.altitude_km)}, {guard}"
+        return f"{s}.Earth.Altitude = {fmt(stop.altitude_km)}"
+    if stop.type == "parameter":
+        return f"{parameter(stop.quantity, s)} = {fmt(stop.value)}"
+    if stop.type == "epoch":
+        return f"{s}.UTCModJulian = {fmt(gmat_mjd(stop.epoch))}"
     raise ValueError(f"Unknown stop condition '{stop.type}'.")
+
+
+def stop_condition(cmd) -> str:
+    """Body of the braces of a Propagate command: GMAT stops on the first one met."""
+    sign = "-" if cmd.direction == "backward" else ""
+    whose = [getattr(stop, "spacecraft", None) or cmd.spacecraft[0] for stop in cmd.stops]
+    stops = [_stop(stop, s, sign) for stop, s in zip(cmd.stops, whose)]
+    # An event may never happen: the elapsed-days guard bounds the propagation.
+    if any(stop.type in EVENT_STOPS for stop in cmd.stops):
+        stops.append(f"{whose[0]}.ElapsedDays = {sign}{fmt(cmd.max_days)}")
+    return ", ".join(stops)

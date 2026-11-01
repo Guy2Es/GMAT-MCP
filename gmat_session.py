@@ -32,14 +32,11 @@ DEFAULT_MISSION_NAME = "MCP session"
 # the raw material of get_history, the ground track and the plots.
 HISTORY_PREFIX = "History_"
 HISTORY_FIELDS = ["epoch_utc", "x_km", "y_km", "z_km", "vx_km_s", "vy_km_s", "vz_km_s"]
+# get_parameters adds a one-row report, written at the end of the sequence.
+QUERY_PREFIX = "Query_"
 CACHE_SIZE = 32
 LOG_LINES = 15
 
-_TARGET_GOALS = {
-    "apoapsis_radius_km", "periapsis_radius_km",
-    "apoapsis_altitude_km", "periapsis_altitude_km",
-    "sma_km", "ecc", "period_sec",
-}
 _TARGET_CONTROL_AXIS = {"prograde": 1, "normal": 2, "binormal": 3}
 _FINITE_BURN_DIRECTIONS = ("prograde", "retrograde", "normal", "antinormal")
 _IMPULSIVE_FRAMES = ("VNB", "LVLH", "MJ2000Eq", "Inertial")
@@ -156,7 +153,7 @@ class GmatSession:
 
     # --- Spec and runs ----------------------------------------------------------
 
-    def _mission_dict(self, draft: dict, history: bool = False) -> dict:
+    def _mission_dict(self, draft: dict, history: bool = False, extra_outputs=()) -> dict:
         spec = {"name": self.mission_name or DEFAULT_MISSION_NAME, **copy.deepcopy(draft)}
         if history:
             # GMAT writes a report while propagating only: no file for a
@@ -169,6 +166,7 @@ class GmatSession:
                     flown.append(cmd["spacecraft"])
             spec["outputs"] = [{"type": "report", "name": f"{HISTORY_PREFIX}{sat}",
                                 "spacecraft": sat, "fields": HISTORY_FIELDS} for sat in flown]
+            spec["outputs"] += list(extra_outputs)
         return spec
 
     def mission(self):
@@ -187,9 +185,10 @@ class GmatSession:
         os.makedirs(root, exist_ok=True)
         return tempfile.mkdtemp(prefix=key[:12] + "-", dir=root)
 
-    def _run(self, draft: dict):
+    def _run(self, draft: dict, extra_outputs=()):
         """Runs a draft (cached by spec hash); raises if GMAT did not finish."""
-        mission = load_mission(self._mission_dict(draft, history=True))
+        mission = load_mission(self._mission_dict(draft, history=True,
+                                                  extra_outputs=extra_outputs))
         key = spec_hash(mission)
         if key in self._cache:
             self._cache.move_to_end(key)
@@ -333,6 +332,7 @@ class GmatSession:
     def create_propagator(self, spacecraft_name: str,
                           propagator_name: str = None,
                           step_size_sec: float = 60.0,
+                          integrator: str = "PrinceDormand78",
                           gravity_degree: int = 0,
                           gravity_order: int = None,
                           gravity_file: str = "JGM3",
@@ -378,6 +378,7 @@ class GmatSession:
             fm["drag"] = {"model": atmosphere_model}
         draft["force_models"].append(fm)
         draft["propagators"].append({"name": prop_name, "force_model": fm_name,
+                                     "integrator": integrator,
                                      "initial_step_s": step_size_sec,
                                      "max_step_s": step_size_sec})
         mission = self._validate(draft)
@@ -409,24 +410,57 @@ class GmatSession:
             "propagator_name": prop_name,
             "spacecraft_name": spacecraft_name,
             "step_size_sec": step_size_sec,
+            "integrator": integrator,
             "force_model": force_config,
         }
 
-    def propagate(self, propagator_name: str, duration_sec: float) -> dict:
+    def propagate(self, propagator_name: str, duration_sec: float = None,
+                  stop_quantity: str = None, stop_value: float = None,
+                  stop_apsis: str = None, stop_epoch: str = None,
+                  backward: bool = False, max_days: float = 30.0) -> dict:
         """
-        Propagates the spacecraft of this propagator for duration_sec
-        seconds, and returns its final orbital state.
+        Propagates the spacecraft of this propagator until the first of the
+        given stopping conditions (a duration, a quantity crossing a value,
+        the next apsis, an epoch), and returns its final orbital state.
         """
         entry = self._entry(propagator_name)
-        if duration_sec <= 0:
-            raise ValueError("duration_sec must be strictly positive.")
         sat_name = entry["spacecraft_name"]
-        draft, results = self._try(lambda d: d["sequence"].append({
-            "type": "propagate", "propagator": propagator_name, "spacecraft": [sat_name],
-            "stop": {"type": "duration", "seconds": duration_sec}}))
+        stops = []
+        if duration_sec is not None:
+            if duration_sec <= 0:
+                raise ValueError("duration_sec must be strictly positive (use backward=True "
+                                 "to go back in time).")
+            stops.append({"type": "duration", "seconds": duration_sec})
+        if stop_quantity is not None:
+            if stop_value is None:
+                raise ValueError("stop_quantity needs a stop_value.")
+            stops.append({"type": "parameter", "quantity": stop_quantity, "value": stop_value})
+        if stop_apsis is not None:
+            stops.append({"type": "apsis", "apsis": stop_apsis})
+        if stop_epoch is not None:
+            stops.append({"type": "epoch", "epoch": stop_epoch})
+        if not stops:
+            raise ValueError("Give duration_sec, or a stop condition (stop_quantity and "
+                             "stop_value, stop_apsis, stop_epoch).")
+        cmd = {"type": "propagate", "propagator": propagator_name, "spacecraft": [sat_name],
+               "stop": stops[0] if len(stops) == 1 else stops}
+        if backward:
+            cmd["direction"] = "backward"
+        timed = len(stops) == 1 and stops[0]["type"] == "duration"
+        if not timed:
+            cmd["max_days"] = max_days
+            # How long it flies is only known after the run.
+            start = epoch_to_jd(self._results().final[sat_name].epoch_utc)
+        draft, results = self._try(lambda d: d["sequence"].append(cmd))
+        final = results.final[sat_name]
+        if timed:
+            flown = -duration_sec if backward else duration_sec
+        else:
+            flown = round((epoch_to_jd(final.epoch_utc) - start) * 86400.0, 3)
         self._draft = draft
-        self._record(entry, {"type": "propagate", "duration_sec": duration_sec}, "propagated")
-        return {"name": sat_name, **cartesian_to_keplerian(_cartesian(results.final[sat_name]))}
+        self._record(entry, {"type": "propagate", "duration_sec": flown}, "propagated")
+        return {"name": sat_name, "duration_sec": flown, "epoch": final.epoch_utc,
+                **cartesian_to_keplerian(_cartesian(final))}
 
     # --- Maneuvers ----------------------------------------------------------------
 
@@ -590,7 +624,7 @@ class GmatSession:
     def target_maneuver(self, propagator_name: str, goal_type: str,
                         goal_value: float, control: str = "prograde",
                         initial_guess_km_s: float = 0.1,
-                        tolerance: float = 1e-3,
+                        tolerance: float = None,
                         max_iterations: int = 60) -> dict:
         """
         GMAT differential corrector (Target/Vary/Achieve): searches for the
@@ -599,10 +633,6 @@ class GmatSession:
         mission (and in the exported script) as a Target sequence.
         """
         entry = self._entry(propagator_name)
-        if goal_type not in _TARGET_GOALS:
-            raise ValueError(
-                f"goal_type '{goal_type}' unknown — expected one of {sorted(_TARGET_GOALS)}."
-            )
         if control not in _TARGET_CONTROL_AXIS:
             raise ValueError(
                 f"control '{control}' unknown — expected one of "
@@ -611,14 +641,16 @@ class GmatSession:
         sat_name = entry["spacecraft_name"]
         axis = _TARGET_CONTROL_AXIS[control]
         burn_name = self._burn_name(propagator_name, "maneuver")
+        achieve = {"spacecraft": sat_name, "quantity": goal_type, "value": goal_value}
+        if tolerance is not None:
+            achieve["tolerance"] = tolerance
         draft, results = self._try(lambda d: d["sequence"].append({
             "type": "target", "max_iterations": max_iterations,
             "body": [{"type": "impulsive_burn", "name": burn_name, "spacecraft": sat_name,
                       "frame": "VNB", "delta_v_km_s": [0.0, 0.0, 0.0]}],
             "vary": [{"burn": burn_name, "component": axis,
                       "initial_km_s": initial_guess_km_s}],
-            "achieve": [{"spacecraft": sat_name, "quantity": goal_type,
-                         "value": goal_value, "tolerance": tolerance}]}))
+            "achieve": [achieve]}))
         target = results.targets[-1]
         goal = target.goals[0]
         dv = target.controls[f"{burn_name}.{axis}"]
@@ -643,7 +675,7 @@ class GmatSession:
         return {
             "name": sat_name,
             "converged": True,
-            "goal_type": goal_type,
+            "goal_type": goal.quantity,
             "goal_value": goal_value,
             "achieved_value": goal.reached,
             "residual": goal.reached - goal_value,
@@ -663,6 +695,23 @@ class GmatSession:
         sat_name = self._entry(propagator_name)["spacecraft_name"]
         final = self._results().final[sat_name]
         return {"propagator_name": propagator_name, **time_to_event(_cartesian(final), apsis)}
+
+    def get_parameters(self, spacecraft_name: str, quantities: list) -> dict:
+        """
+        Values of any GMAT quantities (see list_parameters) for a spacecraft
+        at the end of the current mission, as GMAT computes them.
+        """
+        if spacecraft_name not in self._epochs:
+            raise ValueError(f"No spacecraft named '{spacecraft_name}' in this session.")
+        if not quantities:
+            raise ValueError("Give at least one quantity, e.g. ['latitude_deg', "
+                             "'beta_angle_deg'].")
+        query = {"type": "report", "name": f"{QUERY_PREFIX}{spacecraft_name}",
+                 "spacecraft": spacecraft_name, "fields": list(quantities), "at": "end"}
+        results = self._run(self._draft, extra_outputs=[query]).results
+        columns = results.reports[query["name"]].columns
+        return {"name": spacecraft_name, "epoch": results.final[spacecraft_name].epoch_utc,
+                "values": {q: v[0] for q, v in columns.items()}}
 
     def get_history(self, propagator_name: str) -> list:
         """

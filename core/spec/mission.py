@@ -13,6 +13,7 @@ from pydantic import Field, model_validator
 from .common import DEFAULT_EPOCH, BaseSpec, Epoch
 from .forces import ForceModel, Propagator
 from .outputs import Output
+from .quantities import parse_quantity
 from .sequence import Command, FiniteBurn, ImpulsiveBurn, Target
 from .spacecraft import Spacecraft
 
@@ -112,6 +113,11 @@ class Mission(BaseSpec):
                 return False
             return True
 
+        def tank(path, quantity, sc):
+            q = parse_quantity(quantity)
+            if q.quantity.depends == "tank":
+                ref(path, f"tank of '{sc.name}'", q.qualifier, [t.name for t in sc.tanks])
+
         for i, p in enumerate(self.propagators):
             ref(f"propagators[{i}].force_model", "force model", p.force_model, fms)
 
@@ -120,6 +126,11 @@ class Mission(BaseSpec):
                 ref(f"{path}.propagator", "propagator", cmd.propagator, props)
                 for j, name in enumerate(cmd.spacecraft):
                     ref(f"{path}.spacecraft[{j}]", "spacecraft", name, sats)
+                for j, stop in enumerate(cmd.stops):
+                    who = getattr(stop, "spacecraft", None) or cmd.spacecraft[0]
+                    if stop.type == "parameter" and who in sats:
+                        at = f"{path}.stop[{j}]" if isinstance(cmd.stop, list) else f"{path}.stop"
+                        tank(f"{at}.quantity", stop.quantity, sats[who])
             elif cmd.type == "impulsive_burn":
                 ref(f"{path}.spacecraft", "spacecraft", cmd.spacecraft, sats)
             elif cmd.type == "finite_burn":
@@ -130,10 +141,16 @@ class Mission(BaseSpec):
                         cmd.thruster, own)
             elif cmd.type == "target":
                 for j, goal in enumerate(cmd.achieve):
-                    ref(f"{path}.achieve[{j}].spacecraft", "spacecraft", goal.spacecraft, sats)
+                    if ref(f"{path}.achieve[{j}].spacecraft", "spacecraft", goal.spacecraft,
+                           sats):
+                        tank(f"{path}.achieve[{j}].quantity", goal.quantity,
+                             sats[goal.spacecraft])
 
         for i, out in enumerate(self.outputs):
-            ref(f"outputs[{i}].spacecraft", "spacecraft", out.spacecraft, sats)
+            if ref(f"outputs[{i}].spacecraft", "spacecraft", out.spacecraft, sats) and \
+                    out.type == "report":
+                for j, field in enumerate(out.fields):
+                    tank(f"outputs[{i}].fields[{j}]", field, sats[out.spacecraft])
         return errors
 
     def spacecraft_named(self, name: str) -> Spacecraft:

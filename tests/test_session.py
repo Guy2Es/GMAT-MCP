@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.compiler import compile_mission
-from core.results import FinalState, MissionResults
+from core.results import FinalState, MissionResults, ReportSeries
 from core.runner import JobStatus
 from core.spec import dump_mission
 from gmat_session import GmatSession
@@ -24,8 +24,12 @@ class FakeRunner:
         ok = self.status == JobStatus.OK
         run = SimpleNamespace(ok=ok, status=self.status, reason=None if ok else "boom",
                               job_dir=job_dir, log_tail="line 1\nGMAT says no\n")
+        # A one-row report "at the end" holds 1.0 in every column.
+        reports = {o.name: ReportSeries(name=o.name, spacecraft=o.spacecraft, file=o.filename,
+                                        columns={f: [1.0] for f in o.fields})
+                   for o in mission.outputs if o.type == "report" and o.at == "end"}
         results = MissionResults(
-            spec_hash="x", targets=[], reports={}, ephemerides={}, warnings=[],
+            spec_hash="x", targets=[], reports=reports, ephemerides={}, warnings=[],
             final={sc.name: FinalState(
                 spacecraft=sc.name, epoch_utc="01 Jan 2026 00:10:00.000",
                 position_km=[7000.0, 0.0, 0.0], velocity_km_s=[0.0, 7.546, 0.0],
@@ -74,6 +78,45 @@ def test_tools_build_the_spec(s, fake):
     # The runs add the history report; the session's own spec does not have it.
     assert [o.name for o in fake.missions[-1].outputs] == ["History_Sat1"]
     assert "outputs" not in spec(s)
+
+
+def test_propagate_until_events(s, fake):
+    s.create_spacecraft("Sat1", 7000, 0.001, 28.5)
+    s.create_propagator("Sat1", integrator="RungeKutta89")
+    s.propagate("Prop_Sat1", 600)
+    res = s.propagate("Prop_Sat1", stop_quantity="latitude_deg", stop_value=0,
+                      stop_apsis="apoapsis", max_days=2)
+    s.propagate("Prop_Sat1", 300, backward=True)
+    assert res["epoch"] == "01 Jan 2026 00:10:00.000" and res["duration_sec"] == 0
+    d = spec(s)
+    assert d["propagators"][0]["integrator"] == "RungeKutta89"
+    assert d["sequence"][1:] == [
+        {"type": "propagate", "propagator": "Prop_Sat1", "spacecraft": ["Sat1"],
+         "stop": [{"type": "parameter", "quantity": "latitude_deg", "value": 0},
+                  {"type": "apsis", "apsis": "apoapsis"}], "max_days": 2},
+        {"type": "propagate", "propagator": "Prop_Sat1", "spacecraft": ["Sat1"],
+         "stop": {"type": "duration", "seconds": 300}, "direction": "backward"},
+    ]
+    assert [t["duration_sec"] for t in s.propagators["Prop_Sat1"]["timeline"]] == [600, 0, -300]
+    with pytest.raises(ValueError, match="stop condition"):
+        s.propagate("Prop_Sat1")
+    with pytest.raises(ValueError, match="Unknown quantity"):
+        s.propagate("Prop_Sat1", stop_quantity="lat", stop_value=0)
+    assert len(spec(s)["sequence"]) == 3
+
+
+def test_get_parameters_adds_a_report_to_the_run_only(s, fake):
+    s.create_spacecraft("Sat1", 7000, 0.001, 28.5)
+    s.create_propagator("Sat1")
+    s.propagate("Prop_Sat1", 600)
+    res = s.get_parameters("Sat1", ["beta_angle_deg", "radius_km@Moon"])
+    assert res == {"name": "Sat1", "epoch": "01 Jan 2026 00:10:00.000",
+                   "values": {"beta_angle_deg": 1.0, "radius_km@Luna": 1.0}}
+    query = fake.missions[-1].outputs[-1]
+    assert query.name == "Query_Sat1" and query.at == "end"
+    assert "outputs" not in spec(s)
+    with pytest.raises(ValueError, match="Unknown quantity"):
+        s.get_parameters("Sat1", ["nope"])
 
 
 def test_invalid_input_leaves_the_session_unchanged(s):

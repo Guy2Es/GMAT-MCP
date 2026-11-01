@@ -152,8 +152,75 @@ def test_rejections(data, match):
 
 
 def test_third_body_aliases_are_normalized():
-    m = load_mission(mission(force_models=[{"name": "FM", "third_bodies": ["Moon", "SUN"]}]))
-    assert m.force_models[0].third_bodies == ["Luna", "Sun"]
+    m = load_mission(mission(force_models=[{"name": "FM", "third_bodies": ["Moon", "SUN",
+                                                                           "pluto"]}]))
+    assert m.force_models[0].third_bodies == ["Luna", "Sun", "Pluto"]
+
+
+# --- Quantities -------------------------------------------------------------------
+
+def report(*fields):
+    return mission(outputs=[{"type": "report", "name": "R", "spacecraft": "Sat1",
+                             "fields": list(fields)}])
+
+
+def stop(**condition):
+    return mission(sequence=[{"type": "propagate", "propagator": "Prop", "spacecraft": ["Sat1"],
+                              "stop": condition}])
+
+
+def test_quantities_are_canonicalized():
+    m = load_mission(report("sma_km@Earth", "radius_km@moon", "raan_deg@EarthMJ2000Eq",
+                            "inc_deg@EarthFixed", "fuel_kg@Tank1", "epoch_tdb"))
+    assert m.outputs[0].fields == ["sma_km", "radius_km@Luna", "raan_deg", "inc_deg@EarthFixed",
+                                   "fuel_kg@Tank1", "epoch_tdb"]
+
+
+@pytest.mark.parametrize("data, match", [
+    (report("sma"), "Unknown quantity 'sma'"),
+    (report("sma_km@Vulcan"), "unknown body 'Vulcan'"),
+    (report("x_km@Luna"), "unknown coordinate system 'Luna'"),
+    (report("ecc@Luna", "elapsed_s@Earth"), "takes no body"),
+    (report("fuel_kg"), "say which tank"),
+    (report("fuel_kg@Tank9"), r"outputs\[0\].fields\[0\]: unknown tank of 'Sat1' 'Tank9'"),
+    (report("periapsis_altitude_km"), "can only be targeted"),
+    (stop(type="parameter", quantity="epoch_utc", value=0), "text epoch"),
+    (stop(type="parameter", quantity="apoapsis_altitude_km", value=0), "can only be targeted"),
+    (stop(type="parameter", quantity="fuel_kg@Tank9", value=0),
+     r"sequence\[0\].stop.quantity: unknown tank"),
+    (stop(type="epoch", epoch="01 Jan 2026"), "Invalid epoch"),
+    (mission(sequence=[{"type": "propagate", "propagator": "Prop", "spacecraft": ["Sat1"],
+                        "stop": []}]), "at least one"),
+    (mission(sequence=[{"type": "target",
+                        "body": [{"type": "impulsive_burn", "name": "B1",
+                                  "spacecraft": "Sat1", "delta_v_km_s": [0, 0, 0]}],
+                        "vary": [{"burn": "B1"}],
+                        "achieve": [{"spacecraft": "Sat1", "quantity": "epoch_utc",
+                                     "value": 1}]}]), "text epoch"),
+])
+def test_quantity_rejections(data, match):
+    rejected(data, match)
+
+
+def test_achieve_tolerance_defaults_by_unit():
+    goals = [{"spacecraft": "Sat1", "quantity": q, "value": 1}
+             for q in ("sma_km", "ecc", "raan_deg@EarthFixed", "period_sec", "fuel_kg@Tank1")]
+    m = load_mission(mission(sequence=[{
+        "type": "target", "body": [{"type": "impulsive_burn", "name": "B1", "spacecraft": "Sat1",
+                                    "delta_v_km_s": [0, 0, 0]}],
+        "vary": [{"burn": "B1"}], "achieve": goals}]))
+    assert [g.effective_tolerance for g in m.sequence[0].achieve] == [1e-3, 1e-7, 1e-5, 1e-2, 1e-6]
+
+
+def test_several_stops_and_backward():
+    m = load_mission(mission(sequence=[{
+        "type": "propagate", "propagator": "Prop", "spacecraft": ["Sat1"], "direction": "backward",
+        "stop": [{"type": "epoch", "epoch": "31 Dec 2025 23:00:00"},
+                 {"type": "apsis", "apsis": "periapsis", "body": "Moon"}]}]))
+    cmd = m.sequence[0]
+    assert [s.type for s in cmd.stops] == ["epoch", "apsis"]
+    assert cmd.stops[0].epoch == "31 Dec 2025 23:00:00.000" and cmd.stops[1].body == "Luna"
+    assert load_mission(dump_mission(m)) == m
 
 
 def test_error_message_lists_known_names():

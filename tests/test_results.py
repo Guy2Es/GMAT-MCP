@@ -73,12 +73,19 @@ def test_oem_without_metadata_is_rejected():
         parse_oem("CCSDS_OEM_VERS = 1.0\n")
 
 
+def test_report_without_header_keeps_epochs_as_text():
+    cols = parse_report("01 Jan 2026 00:00:00.000,31041.5,02 Jan 2026 00:01:09.184,12.5\n",
+                        ["epoch_utc", "mjd_utc", "epoch_tdb", "latitude_deg@Luna"], header=False)
+    assert cols == {"epoch_utc": ["01 Jan 2026 00:00:00.000"], "mjd_utc": [31041.5],
+                    "epoch_tdb": ["02 Jan 2026 00:01:09.184"], "latitude_deg@Luna": [12.5]}
+
+
 FINAL_COLUMNS = ["epoch_utc", "x_km", "y_km", "z_km", "vx_km_s", "vy_km_s", "vz_km_s",
                  "sma_km", "ecc", "inc_deg", "raan_deg", "aop_deg", "ta_deg", "total_mass_kg"]
 
 
 def test_final_state_with_several_tanks():
-    rows = [{"spacecraft": "A", "columns": FINAL_COLUMNS + ["fuel_kg:T1", "fuel_kg:T2"]},
+    rows = [{"spacecraft": "A", "columns": FINAL_COLUMNS + ["fuel_kg@T1", "fuel_kg@T2"]},
             {"spacecraft": "B", "columns": FINAL_COLUMNS}]
     text = ("02 Jan 2026 00:00:00.000,1,2,3,4,5,6,7000,0.01,28.5,10,20,30,900,40,10\n"
             "02 Jan 2026 00:00:00.000,1,2,3,4,5,6,8000,0,50,0,0,0,850\n")

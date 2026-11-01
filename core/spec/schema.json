@@ -11,16 +11,8 @@
           "type": "string"
         },
         "quantity": {
-          "enum": [
-            "apoapsis_radius_km",
-            "periapsis_radius_km",
-            "apoapsis_altitude_km",
-            "periapsis_altitude_km",
-            "sma_km",
-            "ecc",
-            "period_sec",
-            "inc_deg"
-          ],
+          "description": "Quantity name, optionally '@' a body (default Earth), a coordinate system (default EarthMJ2000Eq) or a tank, e.g. 'sma_km', 'radius_km@Luna', 'raan_deg@EarthFixed', 'fuel_kg@Tank1'.",
+          "maxLength": 100,
           "title": "Quantity",
           "type": "string"
         },
@@ -39,7 +31,7 @@
             }
           ],
           "default": null,
-          "description": "Defaults per quantity.",
+          "description": "Defaults per unit of the quantity (km: 1e-3, deg: 1e-5...).",
           "title": "Tolerance"
         }
       },
@@ -289,14 +281,19 @@
         },
         "third_bodies": {
           "default": [],
-          "description": "Point-mass third bodies (DE421).",
+          "description": "Point-mass third bodies (DE405).",
           "items": {
             "enum": [
               "Luna",
               "Sun",
-              "Jupiter",
+              "Mercury",
+              "Venus",
               "Mars",
-              "Venus"
+              "Jupiter",
+              "Saturn",
+              "Uranus",
+              "Neptune",
+              "Pluto"
             ],
             "type": "string"
           },
@@ -500,34 +497,92 @@
           "type": "array"
         },
         "stop": {
-          "discriminator": {
-            "mapping": {
-              "altitude": "#/$defs/StopAltitude",
-              "apsis": "#/$defs/StopApsis",
-              "duration": "#/$defs/StopDuration",
-              "elapsed_days": "#/$defs/StopElapsedDays"
-            },
-            "propertyName": "type"
-          },
-          "oneOf": [
+          "anyOf": [
             {
-              "$ref": "#/$defs/StopDuration"
+              "discriminator": {
+                "mapping": {
+                  "altitude": "#/$defs/StopAltitude",
+                  "apsis": "#/$defs/StopApsis",
+                  "duration": "#/$defs/StopDuration",
+                  "elapsed_days": "#/$defs/StopElapsedDays",
+                  "epoch": "#/$defs/StopEpoch",
+                  "parameter": "#/$defs/StopParameter"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/StopDuration"
+                },
+                {
+                  "$ref": "#/$defs/StopElapsedDays"
+                },
+                {
+                  "$ref": "#/$defs/StopApsis"
+                },
+                {
+                  "$ref": "#/$defs/StopAltitude"
+                },
+                {
+                  "$ref": "#/$defs/StopParameter"
+                },
+                {
+                  "$ref": "#/$defs/StopEpoch"
+                }
+              ]
             },
             {
-              "$ref": "#/$defs/StopElapsedDays"
-            },
-            {
-              "$ref": "#/$defs/StopApsis"
-            },
-            {
-              "$ref": "#/$defs/StopAltitude"
+              "items": {
+                "discriminator": {
+                  "mapping": {
+                    "altitude": "#/$defs/StopAltitude",
+                    "apsis": "#/$defs/StopApsis",
+                    "duration": "#/$defs/StopDuration",
+                    "elapsed_days": "#/$defs/StopElapsedDays",
+                    "epoch": "#/$defs/StopEpoch",
+                    "parameter": "#/$defs/StopParameter"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/StopDuration"
+                  },
+                  {
+                    "$ref": "#/$defs/StopElapsedDays"
+                  },
+                  {
+                    "$ref": "#/$defs/StopApsis"
+                  },
+                  {
+                    "$ref": "#/$defs/StopAltitude"
+                  },
+                  {
+                    "$ref": "#/$defs/StopParameter"
+                  },
+                  {
+                    "$ref": "#/$defs/StopEpoch"
+                  }
+                ]
+              },
+              "type": "array"
             }
           ],
+          "description": "One stopping condition, or a list: GMAT stops on the first one met.",
           "title": "Stop"
+        },
+        "direction": {
+          "default": "forward",
+          "enum": [
+            "forward",
+            "backward"
+          ],
+          "title": "Direction",
+          "type": "string"
         },
         "max_days": {
           "default": 30.0,
-          "description": "Safety bound for event stops (apsis, altitude) that may never happen; ignored for duration stops.",
+          "description": "Safety bound for event stops (apsis, altitude, parameter, epoch) that may never happen; ignored for duration stops.",
           "exclusiveMinimum": 0,
           "title": "Max Days",
           "type": "number"
@@ -560,7 +615,12 @@
           "default": "PrinceDormand78",
           "enum": [
             "PrinceDormand78",
-            "RungeKutta89"
+            "RungeKutta89",
+            "RungeKutta68",
+            "RungeKutta56",
+            "PrinceDormand45",
+            "PrinceDormand853",
+            "AdamsBashforthMoulton"
           ],
           "title": "Integrator",
           "type": "string"
@@ -599,7 +659,7 @@
     },
     "Report": {
       "additionalProperties": false,
-      "description": "Text table, one row per integrator step.",
+      "description": "Text table: one row per integrator step, or a single row at the end.",
       "properties": {
         "type": {
           "const": "report",
@@ -626,30 +686,25 @@
             "aop_deg",
             "ta_deg"
           ],
+          "description": "Quantities, one column each (see core/spec/quantities.py).",
           "items": {
-            "enum": [
-              "epoch_utc",
-              "elapsed_s",
-              "x_km",
-              "y_km",
-              "z_km",
-              "vx_km_s",
-              "vy_km_s",
-              "vz_km_s",
-              "sma_km",
-              "ecc",
-              "inc_deg",
-              "raan_deg",
-              "aop_deg",
-              "ta_deg",
-              "altitude_km",
-              "total_mass_kg"
-            ],
+            "description": "Quantity name, optionally '@' a body (default Earth), a coordinate system (default EarthMJ2000Eq) or a tank, e.g. 'sma_km', 'radius_km@Luna', 'raan_deg@EarthFixed', 'fuel_kg@Tank1'.",
+            "maxLength": 100,
             "type": "string"
           },
           "minItems": 1,
           "title": "Fields",
           "type": "array"
+        },
+        "at": {
+          "default": "steps",
+          "description": "steps: a row per integrator step while the spacecraft propagates; end: one row at the end of the sequence.",
+          "enum": [
+            "steps",
+            "end"
+          ],
+          "title": "At",
+          "type": "string"
         },
         "file": {
           "anyOf": [
@@ -826,6 +881,25 @@
           "title": "Apsis",
           "type": "string"
         },
+        "body": {
+          "default": "Earth",
+          "description": "Apsis of the orbit around this body.",
+          "enum": [
+            "Earth",
+            "Luna",
+            "Sun",
+            "Mercury",
+            "Venus",
+            "Mars",
+            "Jupiter",
+            "Saturn",
+            "Uranus",
+            "Neptune",
+            "Pluto"
+          ],
+          "title": "Body",
+          "type": "string"
+        },
         "spacecraft": {
           "anyOf": [
             {
@@ -888,6 +962,69 @@
         "days"
       ],
       "title": "StopElapsedDays",
+      "type": "object"
+    },
+    "StopEpoch": {
+      "additionalProperties": false,
+      "description": "Stops at a UTC epoch (propagate backward to reach an earlier one).",
+      "properties": {
+        "type": {
+          "const": "epoch",
+          "title": "Type",
+          "type": "string"
+        },
+        "epoch": {
+          "title": "Epoch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "epoch"
+      ],
+      "title": "StopEpoch",
+      "type": "object"
+    },
+    "StopParameter": {
+      "additionalProperties": false,
+      "description": "Stops when a quantity crosses a value (latitude_deg = 0: next equator crossing).",
+      "properties": {
+        "type": {
+          "const": "parameter",
+          "title": "Type",
+          "type": "string"
+        },
+        "quantity": {
+          "description": "Quantity name, optionally '@' a body (default Earth), a coordinate system (default EarthMJ2000Eq) or a tank, e.g. 'sma_km', 'radius_km@Luna', 'raan_deg@EarthFixed', 'fuel_kg@Tank1'.",
+          "maxLength": 100,
+          "title": "Quantity",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        },
+        "spacecraft": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Whose quantity; defaults to the first propagated spacecraft.",
+          "title": "Spacecraft"
+        }
+      },
+      "required": [
+        "type",
+        "quantity",
+        "value"
+      ],
+      "title": "StopParameter",
       "type": "object"
     },
     "Tank": {

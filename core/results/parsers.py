@@ -5,11 +5,18 @@ from the manifest (core/compiler), never from guessing at the file.
 """
 import os
 
+from core.spec.quantities import parse_quantity
 from .models import (
     Ephemeris, FinalState, GoalResult, MissionResults, OemSegment, ReportSeries, TargetResult,
 )
 
-TEXT_COLUMNS = {"epoch_utc"}
+
+def _is_text(column: str) -> bool:
+    """Gregorian epochs stay strings; internal columns (vary:, achieve:) are numbers."""
+    try:
+        return parse_quantity(column).quantity.text
+    except ValueError:
+        return False
 
 
 class ResultFileError(ValueError):
@@ -38,16 +45,15 @@ def _rows(text: str, columns: list, source: str, header: bool) -> list:
             raise ResultFileError(f"{source} line {i}: {len(values)} values, "
                                   f"expected {len(columns)} ({', '.join(columns)}).")
         try:
-            rows.append({c: v if c in TEXT_COLUMNS else float(v)
-                         for c, v in zip(columns, values)})
+            rows.append({c: v if _is_text(c) else float(v) for c, v in zip(columns, values)})
         except ValueError as exc:
             raise ResultFileError(f"{source} line {i}: {exc}") from None
     return rows
 
 
-def parse_report(text: str, columns: list, source: str = "report") -> dict:
-    """ReportFile with its header line -> {column: [values]}."""
-    rows = _rows(text, columns, source, header=True)
+def parse_report(text: str, columns: list, source: str = "report", header: bool = True) -> dict:
+    """ReportFile, with its header line unless header=False -> {column: [values]}."""
+    rows = _rows(text, columns, source, header=header)
     return {c: [r[c] for r in rows] for c in columns}
 
 
@@ -97,7 +103,7 @@ def parse_final(text: str, rows: list, source: str = "final") -> dict:
             spacecraft=meta["spacecraft"], epoch_utc=v["epoch_utc"],
             position_km=[v["x_km"], v["y_km"], v["z_km"]],
             velocity_km_s=[v["vx_km_s"], v["vy_km_s"], v["vz_km_s"]],
-            fuel_kg={c.split(":", 1)[1]: v[c] for c in meta["columns"] if c.startswith("fuel_kg:")},
+            fuel_kg={c.split("@", 1)[1]: v[c] for c in meta["columns"] if c.startswith("fuel_kg@")},
             **{k: v[k] for k in ("sma_km", "ecc", "inc_deg", "raan_deg", "aop_deg", "ta_deg",
                                  "total_mass_kg")},
         )
@@ -143,7 +149,8 @@ def load_results(job_dir, manifest: dict, warnings=()) -> MissionResults:
         if kind == "report":
             reports[entry["name"]] = ReportSeries(
                 name=entry["name"], spacecraft=entry["spacecraft"], file=entry["file"],
-                columns=parse_report(text, entry["columns"], entry["file"]))
+                columns=parse_report(text, entry["columns"], entry["file"],
+                                     header=entry.get("header", True)))
         elif kind == "ephemeris":
             header, segments = parse_oem(text, entry["file"])
             ephemerides[entry["name"]] = Ephemeris(

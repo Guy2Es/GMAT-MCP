@@ -128,7 +128,8 @@ docker = pytest.mark.skipif(not _docker_image_ready(), reason="docker or the wor
 
 @pytest.mark.docker
 @docker
-@pytest.mark.parametrize("name", ["two_sats_finite_burns", "hohmann_leo_geo_target"])
+@pytest.mark.parametrize("name", ["two_sats_finite_burns", "hohmann_leo_geo_target",
+                                  "sso_events_and_parameters"])
 def test_docker_matches_local(tmp_path, name):
     local = run_mission(example(name), tmp_path / "local", backend="local")
     box = run_mission(example(name), tmp_path / "docker", backend="docker")

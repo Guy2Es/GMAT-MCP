@@ -17,11 +17,10 @@ from core.spec import check, fuel_plan, spec_hash
 from core.spec.common import RESERVED_PREFIX
 from core.spec.forces import GRAVITY_FILES
 from core.spec.mission import Mission, iter_commands
-from .gmat_names import (
-    ALTITUDE_GOALS, FINAL_FIELDS, REPORT_PARAMS, TARGET_PARAMS, UNBOUNDED, fmt, stop_condition,
-)
+from core.spec.quantities import parse_quantity
+from .gmat_names import FINAL_FIELDS, UNBOUNDED, fmt, parameter, stop_condition
 
-COMPILER_VERSION = "1"
+COMPILER_VERSION = "2"
 
 TEME_CS = f"{RESERVED_PREFIX}TEME"
 FINAL_REPORT = f"{RESERVED_PREFIX}Final"
@@ -197,7 +196,12 @@ class _Compiler:
             self.add(f"Create Propagator {n};", f"{n}.FM = {p.force_model};",
                      f"{n}.Type = {p.integrator};", f"{n}.InitialStepSize = {fmt(p.initial_step_s)};",
                      f"{n}.Accuracy = {fmt(p.accuracy)};", f"{n}.MinStep = {fmt(p.min_step_s)};",
-                     f"{n}.MaxStep = {fmt(p.max_step_s)};", "")
+                     f"{n}.MaxStep = {fmt(p.max_step_s)};")
+            if p.integrator == "AdamsBashforthMoulton":
+                # A predictor-corrector needs LowerError < TargetError < Accuracy.
+                lower, target = (float(f"{p.accuracy / k:.15g}") for k in (100, 10))
+                self.add(f"{n}.LowerError = {fmt(lower)};", f"{n}.TargetError = {fmt(target)};")
+            self.add("")
 
     def burns(self):
         for path, cmd in iter_commands(self.m.sequence):
@@ -224,7 +228,7 @@ class _Compiler:
                      # Its progress file goes to GMAT's output folder otherwise.
                      f"{t.name}.ReportFile = '{self.path(f'{RESERVED_PREFIX}{t.name}.data')}';", "")
             for i, goal in enumerate(t.achieve):
-                if goal.quantity in ALTITUDE_GOALS:
+                if parse_quantity(goal.quantity).quantity.derived:
                     var = f"{RESERVED_PREFIX}{t.name}_Goal{i + 1}"
                     self.goal_vars[(t.name, i)] = var
                     self.add(f"Create Variable {var};")
@@ -244,11 +248,14 @@ class _Compiler:
     def outputs(self):
         for out in self.m.outputs:
             if out.type == "report":
-                params = [REPORT_PARAMS[f].format(s=out.spacecraft) for f in out.fields]
-                self.report_file(out.name, out.filename, params)
+                # A report "at the end" is written by a Report command, whose
+                # header is not delimited: it has none.
+                steps = out.at == "steps"
+                params = [parameter(f, out.spacecraft) for f in out.fields] if steps else None
+                self.report_file(out.name, out.filename, params, headers=steps)
                 self.manifest["files"].append({"kind": "report", "name": out.name,
                                                "file": out.filename, "spacecraft": out.spacecraft,
-                                               "columns": list(out.fields)})
+                                               "columns": list(out.fields), "header": steps})
             else:
                 n = out.name
                 self.add(f"Create EphemerisFile {n};", f"{n}.Spacecraft = {out.spacecraft};",
@@ -273,8 +280,8 @@ class _Compiler:
     def propagate(self, path, cmd, indent=""):
         self.switch_on(path, indent)
         sats = ", ".join(cmd.spacecraft)
-        stop = stop_condition(cmd.stop, cmd.spacecraft[0], cmd.max_days)
-        self.add(f"{indent}Propagate {cmd.propagator}({sats}) {{{stop}}};")
+        back = "BackProp " if cmd.direction == "backward" else ""
+        self.add(f"{indent}Propagate {back}{cmd.propagator}({sats}) {{{stop_condition(cmd)}}};")
 
     def sequence(self):
         self.add("BeginMissionSequence;", "")
@@ -292,12 +299,14 @@ class _Compiler:
         self.add("")
         rows = []
         for sc in self.m.spacecraft:
-            params = [REPORT_PARAMS[f].format(s=sc.name) for f in FINAL_FIELDS]
-            params += [f"{sc.name}.{t.name}.FuelMass" for t in sc.tanks]
-            self.add(f"Report {FINAL_REPORT} {' '.join(params)};")
-            rows.append({"spacecraft": sc.name,
-                         "columns": FINAL_FIELDS + [f"fuel_kg:{t.name}" for t in sc.tanks]})
+            columns = FINAL_FIELDS + [f"fuel_kg@{t.name}" for t in sc.tanks]
+            self.add(f"Report {FINAL_REPORT} {' '.join(parameter(c, sc.name) for c in columns)};")
+            rows.append({"spacecraft": sc.name, "columns": columns})
         self.manifest["files"].append({"kind": "final", "file": FINAL_FILE, "rows": rows})
+        for out in self.m.outputs:
+            if out.type == "report" and out.at == "end":
+                params = " ".join(parameter(f, out.spacecraft) for f in out.fields)
+                self.add(f"Report {out.name} {params};")
 
     def finite_burn(self, path, cmd):
         entry = self.plan[path]
@@ -363,10 +372,10 @@ class _Compiler:
         for i, goal in enumerate(t.achieve):
             var = self.goal_vars.get((t.name, i))
             if var:
-                self.add(f"{indent}{var} = {ALTITUDE_GOALS[goal.quantity].format(s=goal.spacecraft)};")
+                self.add(f"{indent}{var} = {parameter(goal.quantity, goal.spacecraft)};")
                 reached.append(var)
             else:
-                reached.append(TARGET_PARAMS[goal.quantity].format(s=goal.spacecraft))
+                reached.append(parameter(goal.quantity, goal.spacecraft))
         return reached
 
     def compile(self) -> CompiledMission:

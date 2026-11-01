@@ -4,7 +4,7 @@ from typing import Annotated, Literal, Optional
 
 from pydantic import BeforeValidator, Field, model_validator
 
-from .common import BaseSpec, Name
+from .common import BODIES, BaseSpec, Name, normalize_body
 
 # Coefficient files shipped with GMAT (data/gravity/earth/) and their max degree.
 GRAVITY_FILES = {
@@ -13,22 +13,10 @@ GRAVITY_FILES = {
     "EGM96": ("EGM96.cof", 360),
 }
 
-# Usual spellings (LLMs write "Moon" or "SUN") mapped to GMAT body names.
-THIRD_BODY_ALIASES = {
-    "MOON": "Luna", "LUNA": "Luna",
-    "SUN": "Sun", "SOL": "Sun",
-    "JUPITER": "Jupiter", "MARS": "Mars", "VENUS": "Venus",
-}
+ThirdBody = Annotated[Literal[BODIES[1:]], BeforeValidator(normalize_body)]
 
-
-def _normalize_body(body):
-    if isinstance(body, str):
-        return THIRD_BODY_ALIASES.get(body.strip().upper(), body)
-    return body
-
-
-ThirdBody = Annotated[Literal["Luna", "Sun", "Jupiter", "Mars", "Venus"],
-                      BeforeValidator(_normalize_body)]
+INTEGRATORS = ("PrinceDormand78", "RungeKutta89", "RungeKutta68", "RungeKutta56",
+               "PrinceDormand45", "PrinceDormand853", "AdamsBashforthMoulton")
 
 
 class Gravity(BaseSpec):
@@ -63,7 +51,7 @@ class Drag(BaseSpec):
 class ForceModel(BaseSpec):
     name: Name
     gravity: Gravity = Field(default_factory=Gravity)
-    third_bodies: list[ThirdBody] = Field([], description="Point-mass third bodies (DE421).")
+    third_bodies: list[ThirdBody] = Field([], description="Point-mass third bodies (DE405).")
     drag: Optional[Drag] = None
     srp: bool = Field(False, description="Solar radiation pressure (spherical model).")
 
@@ -78,7 +66,7 @@ class ForceModel(BaseSpec):
 class Propagator(BaseSpec):
     name: Name
     force_model: Name = Field(description="Name of a force model of this mission.")
-    integrator: Literal["PrinceDormand78", "RungeKutta89"] = "PrinceDormand78"
+    integrator: Literal[INTEGRATORS] = "PrinceDormand78"
     initial_step_s: float = Field(60.0, gt=0)
     accuracy: float = Field(1e-12, gt=0)
     min_step_s: float = Field(0.0, ge=0)

@@ -3,9 +3,10 @@
 import math
 from typing import Annotated, Literal, Optional, Union
 
-from pydantic import Field, model_validator
+from pydantic import BeforeValidator, Field, model_validator
 
-from .common import BaseSpec, Name, Vec3
+from .common import BODIES, BaseSpec, Epoch, Name, Vec3, normalize_body
+from .quantities import StopQuantity, TargetQuantity, parse_quantity
 
 
 # --- Stopping conditions --------------------------------------------------------
@@ -24,6 +25,8 @@ class StopApsis(BaseSpec):
     """Stops at the next apoapsis or periapsis."""
     type: Literal["apsis"]
     apsis: Literal["apoapsis", "periapsis"]
+    body: Annotated[Literal[BODIES], BeforeValidator(normalize_body)] = Field(
+        "Earth", description="Apsis of the orbit around this body.")
     spacecraft: Optional[Name] = Field(
         None, description="Whose apsis; defaults to the first propagated spacecraft.")
 
@@ -36,8 +39,27 @@ class StopAltitude(BaseSpec):
         None, description="Whose altitude; defaults to the first propagated spacecraft.")
 
 
-StopCondition = Annotated[Union[StopDuration, StopElapsedDays, StopApsis, StopAltitude],
-                          Field(discriminator="type")]
+class StopParameter(BaseSpec):
+    """Stops when a quantity crosses a value (latitude_deg = 0: next equator crossing)."""
+    type: Literal["parameter"]
+    quantity: StopQuantity
+    value: float
+    spacecraft: Optional[Name] = Field(
+        None, description="Whose quantity; defaults to the first propagated spacecraft.")
+
+
+class StopEpoch(BaseSpec):
+    """Stops at a UTC epoch (propagate backward to reach an earlier one)."""
+    type: Literal["epoch"]
+    epoch: Epoch
+
+
+StopCondition = Annotated[
+    Union[StopDuration, StopElapsedDays, StopApsis, StopAltitude, StopParameter, StopEpoch],
+    Field(discriminator="type")]
+
+# Stops that may never happen: the compiler adds the max_days guard.
+EVENT_STOPS = ("apsis", "altitude", "parameter", "epoch")
 
 
 # --- Commands -------------------------------------------------------------------
@@ -46,17 +68,26 @@ class Propagate(BaseSpec):
     type: Literal["propagate"]
     propagator: Name
     spacecraft: list[Name] = Field(min_length=1)
-    stop: StopCondition
+    stop: Union[StopCondition, list[StopCondition]] = Field(
+        description="One stopping condition, or a list: GMAT stops on the first one met.")
+    direction: Literal["forward", "backward"] = "forward"
     max_days: float = Field(
-        30.0, gt=0, description="Safety bound for event stops (apsis, altitude) that "
-                                "may never happen; ignored for duration stops.")
+        30.0, gt=0, description="Safety bound for event stops (apsis, altitude, parameter, "
+                                "epoch) that may never happen; ignored for duration stops.")
+
+    @property
+    def stops(self) -> list:
+        return self.stop if isinstance(self.stop, list) else [self.stop]
 
     @model_validator(mode="after")
     def _stop_target(self):
-        who = getattr(self.stop, "spacecraft", None)
-        if who is not None and who not in self.spacecraft:
-            raise ValueError(f"stop.spacecraft '{who}' is not propagated by this command "
-                             f"({self.spacecraft}).")
+        if not self.stops:
+            raise ValueError("stop: give at least one stopping condition.")
+        for stop in self.stops:
+            who = getattr(stop, "spacecraft", None)
+            if who is not None and who not in self.spacecraft:
+                raise ValueError(f"stop.spacecraft '{who}' is not propagated by this command "
+                                 f"({self.spacecraft}).")
         if len(set(self.spacecraft)) != len(self.spacecraft):
             raise ValueError(f"Duplicate spacecraft in {self.spacecraft}.")
         return self
@@ -111,20 +142,6 @@ class FiniteBurn(BaseSpec):
 
 # --- Targeting ------------------------------------------------------------------
 
-TargetQuantity = Literal[
-    "apoapsis_radius_km", "periapsis_radius_km",
-    "apoapsis_altitude_km", "periapsis_altitude_km",
-    "sma_km", "ecc", "period_sec", "inc_deg",
-]
-
-# Used when an Achieve gives no tolerance, in the unit of the quantity.
-DEFAULT_TOLERANCES = {
-    "apoapsis_radius_km": 1e-3, "periapsis_radius_km": 1e-3,
-    "apoapsis_altitude_km": 1e-3, "periapsis_altitude_km": 1e-3,
-    "sma_km": 1e-3, "ecc": 1e-7, "period_sec": 1e-2, "inc_deg": 1e-5,
-}
-
-
 class Vary(BaseSpec):
     """One delta-v component of a burn of the target body, as a control."""
     burn: Name = Field(description="Name of an impulsive burn in this target's body.")
@@ -152,11 +169,14 @@ class Achieve(BaseSpec):
     spacecraft: Name
     quantity: TargetQuantity
     value: float
-    tolerance: Optional[float] = Field(None, gt=0, description="Defaults per quantity.")
+    tolerance: Optional[float] = Field(None, gt=0, description="Defaults per unit of the "
+                                                               "quantity (km: 1e-3, deg: 1e-5...).")
 
     @property
     def effective_tolerance(self) -> float:
-        return DEFAULT_TOLERANCES[self.quantity] if self.tolerance is None else self.tolerance
+        if self.tolerance is not None:
+            return self.tolerance
+        return parse_quantity(self.quantity).quantity.tolerance
 
 
 BodyCommand = Annotated[Union[Propagate, ImpulsiveBurn], Field(discriminator="type")]

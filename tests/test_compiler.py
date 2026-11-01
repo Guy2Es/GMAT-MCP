@@ -150,6 +150,14 @@ def test_propagator_settings():
     for line in ("Prop.FM = FM;", "Prop.Type = RungeKutta89;", "Prop.InitialStepSize = 30.0;",
                  "Prop.MaxStep = 600.0;"):
         assert line in s
+    assert "LowerError" not in s
+
+
+def test_predictor_corrector_error_bounds_sit_below_the_accuracy():
+    s = script(propagators=[{"name": "Prop", "force_model": "FM", "accuracy": 1e-10,
+                             "integrator": "AdamsBashforthMoulton"}])
+    assert "Prop.Accuracy = 1e-10;\nProp.MinStep" in s
+    assert "Prop.LowerError = 1e-12;\nProp.TargetError = 1e-11;" in s
 
 
 # --- Stopping conditions ---------------------------------------------------------------
@@ -161,6 +169,22 @@ def test_propagator_settings():
     ({"type": "apsis", "apsis": "apoapsis", "spacecraft": "Sat2"},
      "Sat2.Apoapsis, Sat2.ElapsedDays = 30.0"),
     ({"type": "altitude", "altitude_km": 200}, "Sat1.Earth.Altitude = 200.0, Sat1.ElapsedDays = 30.0"),
+    ({"type": "apsis", "apsis": "periapsis", "body": "Moon"},
+     "Sat1.Luna.Periapsis, Sat1.ElapsedDays = 30.0"),
+    ({"type": "parameter", "quantity": "latitude_deg", "value": 0, "spacecraft": "Sat2"},
+     "Sat2.Earth.Latitude = 0.0, Sat2.ElapsedDays = 30.0"),
+    ({"type": "parameter", "quantity": "radius_km@Luna", "value": 66000},
+     "Sat1.Luna.RMAG = 66000.0, Sat1.ElapsedDays = 30.0"),
+    ({"type": "parameter", "quantity": "fuel_kg@Tank1", "value": 1},
+     "Sat1.Tank1.FuelMass = 1.0, Sat1.ElapsedDays = 30.0"),
+    # GMAT's ModJulian is JD - 2430000: 01 Jan 2026 12:00 UTC is 31042.
+    ({"type": "epoch", "epoch": "01 Jan 2026 18:00:00"},
+     "Sat1.UTCModJulian = 31042.25, Sat1.ElapsedDays = 30.0"),
+    ([{"type": "duration", "seconds": 600}, {"type": "apsis", "apsis": "apoapsis"},
+      {"type": "parameter", "quantity": "ta_deg", "value": 90, "spacecraft": "Sat2"}],
+     "Sat1.ElapsedSecs = 600.0, Sat1.Apoapsis, Sat2.Earth.TA = 90.0, Sat1.ElapsedDays = 30.0"),
+    ([{"type": "duration", "seconds": 600}, {"type": "elapsed_days", "days": 1}],
+     "Sat1.ElapsedSecs = 600.0, Sat1.ElapsedDays = 1.0"),
 ])
 def test_stop_conditions(stop, expected):
     from core.spec.mission import Mission
@@ -168,7 +192,23 @@ def test_stop_conditions(stop, expected):
                                                                     thrusters=[])],
                                   "sequence": [{**PROP, "spacecraft": ["Sat1", "Sat2"],
                                                 "stop": stop}]}).sequence[0]
-    assert stop_condition(cmd.stop, cmd.spacecraft[0], cmd.max_days) == expected
+    assert stop_condition(cmd) == expected
+
+
+def test_epoch_stop_keeps_the_millisecond():
+    from core.compiler.gmat_names import gmat_mjd
+    assert gmat_mjd("01 Jan 2026 00:00:00.000") == 31041.5
+    # A double near 31041 resolves 0.3 microsecond.
+    assert (gmat_mjd("01 Jan 2026 00:00:00.001") - 31041.5) * 86400 == pytest.approx(1e-3,
+                                                                                      abs=1e-6)
+
+
+def test_backward_propagation_negates_durations_and_the_guard():
+    s = script(sequence=[{**PROP, "direction": "backward",
+                          "stop": [{"type": "duration", "seconds": 600},
+                                   {"type": "apsis", "apsis": "periapsis"}]}])
+    assert ("Propagate BackProp Prop(Sat1) {Sat1.ElapsedSecs = -600.0, Sat1.Periapsis, "
+            "Sat1.ElapsedDays = -30.0};") in s
 
 
 def test_propagate_several_spacecraft_with_a_guard():
@@ -234,6 +274,16 @@ def test_achieve_quantities(quantity, param):
     assert f"Report GMCP_Targets B.Element1 {param};" in s
 
 
+def test_achieve_any_quantity_with_its_qualifier():
+    s = script(sequence=[target([{"spacecraft": "Sat1", "quantity": "raan_deg@EarthFixed",
+                                  "value": 10},
+                                 {"spacecraft": "Sat1", "quantity": "radius_km@Luna",
+                                  "value": 4e5}])])
+    assert "Achieve DC(Sat1.EarthFixed.RAAN = 10.0, {Tolerance = 1e-05});" in s
+    assert "Achieve DC(Sat1.Luna.RMAG = 400000.0, {Tolerance = 0.001});" in s
+    assert "Variable" not in s
+
+
 def test_altitude_goal_goes_through_a_variable():
     s = script(sequence=[target([{"spacecraft": "Sat1", "quantity": "sma_km", "value": 8000},
                                  {"spacecraft": "Sat1", "quantity": "periapsis_altitude_km",
@@ -262,6 +312,23 @@ def test_report_skips_solver_iterations():
     assert "R.Filename = 'R.txt';" in s and "R.SolverIterations = None;" in s
     assert "R.Add = {Sat1.UTCGregorian, Sat1.Earth.Altitude, Sat1.TotalMass};" in s
     assert "R.Delimiter = ',';" in s and "R.WriteHeaders = true;" in s
+
+
+def test_report_of_qualified_quantities():
+    s = script(outputs=[{"type": "report", "name": "R", "spacecraft": "Sat1",
+                         "fields": ["mjd_utc", "latitude_deg", "radius_km@Sun", "x_km@EarthFixed",
+                                    "fuel_kg@Tank1", "periapsis_radius_km"]}])
+    assert ("R.Add = {Sat1.UTCModJulian, Sat1.Earth.Latitude, Sat1.Sun.RMAG, "
+            "Sat1.EarthFixed.X, Sat1.Tank1.FuelMass, Sat1.Earth.RadPer};") in s
+
+
+def test_report_at_the_end_is_one_report_command():
+    c = compiled(outputs=[{"type": "report", "name": "R", "spacecraft": "Sat1", "at": "end",
+                           "fields": ["epoch_utc", "beta_angle_deg"]}])
+    s = c.script
+    assert "R.WriteHeaders = false;" in s and "R.Add" not in s
+    assert s.endswith("Report R Sat1.UTCGregorian Sat1.Earth.BetaAngle;\n")
+    assert c.manifest["files"][0]["header"] is False
 
 
 def test_ephemeris():
@@ -317,7 +384,7 @@ def test_manifest_lists_every_file_and_its_columns():
                                               "value": 0.0, "tolerance": 1e-7}]}]
     final = files[3]["rows"][0]
     assert final["spacecraft"] == "Sat1" and final["columns"][0] == "epoch_utc"
-    assert final["columns"][-1] == "fuel_kg:Tank1"
+    assert final["columns"][-1] == "fuel_kg@Tank1"
     assert "Create ReportFile GMCP_Targets;" in c.script
 
 

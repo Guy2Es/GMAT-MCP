@@ -16,7 +16,7 @@ def register_targeting_tools(mcp):
         goal_value: float,
         control: str = "prograde",
         initial_guess_km_s: float = 0.1,
-        tolerance: float = 1e-3,
+        tolerance: float = None,
         max_iterations: int = 60,
     ) -> dict:
         """
@@ -33,15 +33,17 @@ def register_targeting_tools(mcp):
 
         Args:
             propagator_name: Name of the propagator (created via create_propagator).
-            goal_type: Quantity to target — "apoapsis_radius_km",
-                "periapsis_radius_km", "apoapsis_altitude_km",
-                "periapsis_altitude_km", "sma_km", "ecc" or "period_sec".
-            goal_value: Target value (km, dimensionless, or seconds).
+            goal_type: Quantity to target — any numeric quantity of
+                list_parameters, e.g. "apoapsis_radius_km",
+                "periapsis_altitude_km", "sma_km", "ecc", "period_sec",
+                "inc_deg", "c3_km2_s2", "radius_km@Luna".
+            goal_value: Target value, in the unit of the quantity.
             control: Delta-v control axis — "prograde" (default, raises the
                 apoapsis), "normal" or "binormal" (VNB frame).
             initial_guess_km_s: First delta-v trial (km/s); the corrector may
                 move to the opposite sign (e.g. to lower an apoapsis).
-            tolerance: Tolerance on the residual (same unit as goal_value).
+            tolerance: Tolerance on the residual (same unit as goal_value);
+                defaults by unit (km: 1e-3, deg: 1e-5, ecc: 1e-7, s: 1e-2).
             max_iterations: Maximum number of iterations (default 60).
         """
         return session.target_maneuver(

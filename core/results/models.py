@@ -10,7 +10,7 @@ class _Model(BaseModel):
 
 
 class ReportSeries(_Model):
-    """A ReportFile, column by column (spec field names, epoch_utc as text)."""
+    """A ReportFile, column by column (spec quantity names, Gregorian epochs as text)."""
     name: str
     spacecraft: str
     file: str

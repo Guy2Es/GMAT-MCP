@@ -1,0 +1,111 @@
+% GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
+% Mission: SSO events and parameters
+% spec_version: 1, compiler: 2
+% spec_hash: 43e904ad5eb38b95819b56b360bc27699a183597343d20c42d83ba34d946fbcf
+
+Create Spacecraft SSO;
+SSO.DateFormat = UTCGregorian;
+SSO.Epoch = '21 Mar 2026 00:00:00.000';
+SSO.CoordinateSystem = EarthMJ2000Eq;
+SSO.DisplayStateType = Keplerian;
+SSO.SMA = 7078.137;
+SSO.ECC = 0.001;
+SSO.INC = 98.2;
+SSO.RAAN = 90.0;
+SSO.AOP = 0.0;
+SSO.TA = 0.0;
+SSO.DryMass = 850.0;
+SSO.Cd = 2.2;
+SSO.DragArea = 15.0;
+SSO.Cr = 1.8;
+SSO.SRPArea = 1.0;
+
+Create ChemicalTank Tank_SSO;
+Tank_SSO.FuelMass = 20.0;
+SSO.Tanks = {Tank_SSO};
+
+Create ForceModel FM_SSO;
+FM_SSO.CentralBody = Earth;
+FM_SSO.PrimaryBodies = {Earth};
+FM_SSO.PointMasses = {Luna, Sun};
+FM_SSO.GravityField.Earth.Degree = 4;
+FM_SSO.GravityField.Earth.Order = 4;
+FM_SSO.GravityField.Earth.PotentialFile = 'JGM3.cof';
+
+Create Propagator Prop_SSO;
+Prop_SSO.FM = FM_SSO;
+Prop_SSO.Type = RungeKutta89;
+Prop_SSO.InitialStepSize = 60.0;
+Prop_SSO.Accuracy = 1e-12;
+Prop_SSO.MinStep = 0.0;
+Prop_SSO.MaxStep = 2700.0;
+
+Create ImpulsiveBurn IncTrim;
+IncTrim.CoordinateSystem = Local;
+IncTrim.Origin = Earth;
+IncTrim.Axes = VNB;
+IncTrim.Element1 = 0.0;
+IncTrim.Element2 = 0.0;
+IncTrim.Element3 = 0.0;
+
+Create DifferentialCorrector DC_Inc;
+DC_Inc.MaximumIterations = 60;
+DC_Inc.DerivativeMethod = ForwardDifference;
+DC_Inc.ReportFile = 'GMCP_DC_Inc.data';
+
+Create ReportFile SSO_Track;
+SSO_Track.Filename = 'SSO_Track.txt';
+SSO_Track.SolverIterations = None;
+SSO_Track.Precision = 16;
+SSO_Track.WriteHeaders = true;
+SSO_Track.FixedWidth = false;
+SSO_Track.Delimiter = ',';
+SSO_Track.LeftJustify = On;
+SSO_Track.ZeroFill = Off;
+SSO_Track.Add = {SSO.UTCGregorian, SSO.UTCModJulian, SSO.Earth.Latitude, SSO.Earth.Longitude, SSO.Earth.Altitude, SSO.Earth.BetaAngle, SSO.Luna.RMAG};
+
+Create ReportFile SSO_End;
+SSO_End.Filename = 'SSO_End.txt';
+SSO_End.SolverIterations = None;
+SSO_End.Precision = 16;
+SSO_End.WriteHeaders = false;
+SSO_End.FixedWidth = false;
+SSO_End.Delimiter = ',';
+SSO_End.LeftJustify = On;
+SSO_End.ZeroFill = Off;
+
+Create ReportFile GMCP_Final;
+GMCP_Final.Filename = 'GMCP_final.txt';
+GMCP_Final.SolverIterations = None;
+GMCP_Final.Precision = 16;
+GMCP_Final.WriteHeaders = false;
+GMCP_Final.FixedWidth = false;
+GMCP_Final.Delimiter = ',';
+GMCP_Final.LeftJustify = On;
+GMCP_Final.ZeroFill = Off;
+
+Create ReportFile GMCP_Targets;
+GMCP_Targets.Filename = 'GMCP_targets.txt';
+GMCP_Targets.SolverIterations = None;
+GMCP_Targets.Precision = 16;
+GMCP_Targets.WriteHeaders = false;
+GMCP_Targets.FixedWidth = false;
+GMCP_Targets.Delimiter = ',';
+GMCP_Targets.LeftJustify = On;
+GMCP_Targets.ZeroFill = Off;
+
+BeginMissionSequence;
+
+Propagate Prop_SSO(SSO) {SSO.Earth.Latitude = 0.0, SSO.ElapsedDays = 30.0};
+Target DC_Inc {SolveMode = Solve, ExitMode = SaveAndContinue};
+   Vary DC_Inc(IncTrim.Element2 = 0.001, {Perturbation = 1e-05, Lower = -1e+30, Upper = 1e+30, MaxStep = 0.5});
+   Maneuver 'IncTrim' IncTrim(SSO);
+   Achieve DC_Inc(SSO.EarthMJ2000Eq.INC = 98.25, {Tolerance = 1e-05});
+EndTarget;
+Report GMCP_Targets IncTrim.Element2 SSO.EarthMJ2000Eq.INC;
+Propagate Prop_SSO(SSO) {SSO.Apoapsis, SSO.Earth.BetaAngle = 0.0, SSO.ElapsedDays = 30.0};
+Propagate Prop_SSO(SSO) {SSO.UTCModJulian = 31120.75, SSO.ElapsedDays = 30.0};
+Propagate BackProp Prop_SSO(SSO) {SSO.ElapsedSecs = -1800.0};
+
+Report GMCP_Final SSO.UTCGregorian SSO.EarthMJ2000Eq.X SSO.EarthMJ2000Eq.Y SSO.EarthMJ2000Eq.Z SSO.EarthMJ2000Eq.VX SSO.EarthMJ2000Eq.VY SSO.EarthMJ2000Eq.VZ SSO.Earth.SMA SSO.Earth.ECC SSO.EarthMJ2000Eq.INC SSO.EarthMJ2000Eq.RAAN SSO.EarthMJ2000Eq.AOP SSO.Earth.TA SSO.TotalMass SSO.Tank_SSO.FuelMass;
+Report SSO_End SSO.TDBGregorian SSO.Earth.SMA SSO.EarthFixed.INC SSO.EarthMJ2000Eq.RAAN SSO.Earth.LST SSO.Tank_SSO.FuelMass;

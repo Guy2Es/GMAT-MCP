@@ -90,3 +90,16 @@ def _check_file(name: str) -> str:
 RelFile = Annotated[str, Field(max_length=64), AfterValidator(_check_file)]
 
 Vec3 = Annotated[list[float], Field(min_length=3, max_length=3)]
+
+# Bodies of GMAT's default solar system (planetary ephemeris DE405).
+BODIES = ("Earth", "Luna", "Sun", "Mercury", "Venus", "Mars", "Jupiter", "Saturn",
+          "Uranus", "Neptune", "Pluto")
+
+# Usual spellings (LLMs write "Moon" or "SUN") mapped to GMAT body names.
+BODY_ALIASES = {"MOON": "Luna", "SOL": "Sun", **{b.upper(): b for b in BODIES}}
+
+
+def normalize_body(body):
+    if isinstance(body, str):
+        return BODY_ALIASES.get(body.strip().upper(), body)
+    return body

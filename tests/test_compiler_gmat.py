@@ -84,9 +84,9 @@ def test_finite_burns_match_the_former_export(gmat_script, tmp_path):
     # the tank at 71.35 s (g0 = 9.81): 0.025 s more thrust, ~3e-6 on the SMA.
     assert sat2["sma_km"] == pytest.approx(old["Sat2"], rel=1e-5)
     mdot = 440 / (320 * 9.81)
-    assert sat1["fuel_kg:Tank_Sat1"] == pytest.approx(100 - 120 * mdot, abs=1e-9)
+    assert sat1["fuel_kg@Tank_Sat1"] == pytest.approx(100 - 120 * mdot, abs=1e-9)
     # Empty, give or take the overshoot of the stop (~1e-7 kg).
-    assert sat2["fuel_kg:Tank_Sat2"] == pytest.approx(0, abs=1e-6)
+    assert sat2["fuel_kg@Tank_Sat2"] == pytest.approx(0, abs=1e-6)
     assert sat2["total_mass_kg"] == pytest.approx(850, abs=1e-6)
     (raise_,) = rows(c, files, "targets")
     assert raise_["achieve:0"] == pytest.approx(9000, abs=1e-3)
@@ -157,6 +157,104 @@ def test_stop_conditions(gmat_script, tmp_path, stop, check):
     assert check(report(files, "R.txt")[-1])
 
 
+@pytest.mark.parametrize("stop, check", [
+    ({"type": "parameter", "quantity": "latitude_deg", "value": 0},
+     lambda last: abs(float(last["S.Earth.Latitude"])) < 1e-6),
+    ({"type": "parameter", "quantity": "ta_deg", "value": 90},
+     lambda last: float(last["S.Earth.TA"]) == pytest.approx(90, abs=1e-6)),
+    ({"type": "epoch", "epoch": "01 Jan 2026 00:30:00.000"},
+     lambda last: last["S.UTCGregorian"] == "01 Jan 2026 00:30:00.000"),
+    # The first condition met wins: TA 90 comes before the apoapsis.
+    ([{"type": "apsis", "apsis": "apoapsis"},
+      {"type": "parameter", "quantity": "ta_deg", "value": 90}],
+     lambda last: float(last["S.Earth.TA"]) == pytest.approx(90, abs=1e-6)),
+])
+def test_new_stop_conditions(gmat_script, tmp_path, stop, check):
+    spec = dict(BASE, outputs=[{"type": "report", "name": "R", "spacecraft": "S",
+                                "fields": ["epoch_utc", "ta_deg", "latitude_deg"]}],
+                sequence=[{"type": "propagate", "propagator": "P", "spacecraft": ["S"],
+                           "stop": stop, "max_days": 0.5}])
+    _, files = run(gmat_script, tmp_path, spec)
+    assert check(report(files, "R.txt")[-1])
+
+
+def test_backward_propagation_returns_to_the_start(gmat_script, tmp_path):
+    prop = {"type": "propagate", "propagator": "P", "spacecraft": ["S"]}
+    spec = dict(BASE, sequence=[
+        dict(prop, stop={"type": "duration", "seconds": 3000}),
+        dict(prop, direction="backward", stop={"type": "duration", "seconds": 1000}),
+        dict(prop, direction="backward", stop={"type": "epoch", "epoch": "01 Jan 2026 00:00:00"}),
+    ])
+    c, files = run(gmat_script, tmp_path, spec)
+    (final,) = rows(c, files, "final")
+    assert final["epoch_utc"] == "01 Jan 2026 00:00:00.000"
+    start = load_mission(spec).spacecraft[0].state
+    assert final["sma_km"] == pytest.approx(start.sma_km, rel=1e-9)
+    assert final["ta_deg"] == pytest.approx(start.ta_deg, abs=1e-6)
+
+
+def test_every_reportable_quantity_is_a_gmat_parameter(gmat_script, tmp_path):
+    from core.spec.quantities import QUANTITIES
+    fields = [("fuel_kg@T" if q.depends == "tank" else name)
+              for name, q in QUANTITIES.items() if not q.derived]
+    fields += ["radius_km@Luna", "radius_km@Sun", "latitude_deg@Mars", "x_km@EarthFixed",
+               "raan_deg@EarthMJ2000Ec", "inc_deg@EarthICRF", "sma_km@Pluto"]
+    spec = dict(BASE, spacecraft=[dict(BASE["spacecraft"][0], tanks=[{"name": "T",
+                                                                      "fuel_mass_kg": 5}])],
+                sequence=[{"type": "propagate", "propagator": "P", "spacecraft": ["S"],
+                           "stop": {"type": "duration", "seconds": 600}}],
+                outputs=[{"type": "report", "name": "R", "spacecraft": "S", "fields": fields},
+                         {"type": "report", "name": "End", "spacecraft": "S", "fields": fields,
+                          "at": "end"}])
+    c, files = run(gmat_script, tmp_path, spec)
+    from core.results import load_results
+    res = load_results(tmp_path, c.manifest)
+    steps, end = res.reports["R"].columns, res.reports["End"].columns
+    assert list(end) == fields and all(len(v) == 1 for v in end.values())
+    # The step report's last row is the end of the propagation, the end of the sequence.
+    for f in fields:
+        assert end[f][0] == steps[f][-1], f
+    assert end["elapsed_s"][0] == pytest.approx(600, abs=1e-6)
+    assert end["radius_km"][0] == pytest.approx(math.dist([0, 0, 0], [end[a][0] for a in
+                                                         ("x_km", "y_km", "z_km")]), rel=1e-12)
+    assert end["epoch_tai"][0] == "01 Jan 2026 00:10:37.000"   # TAI - UTC = 37 s
+    assert end["fuel_kg@T"][0] == 5 and end["total_mass_kg"][0] == 855
+
+
+@pytest.mark.parametrize("integrator", ["RungeKutta68", "RungeKutta56", "PrinceDormand45",
+                                        "PrinceDormand853", "AdamsBashforthMoulton"])
+def test_every_integrator_lands_on_the_two_body_orbit(gmat_script, tmp_path, integrator):
+    spec = dict(BASE, propagators=[{"name": "P", "force_model": "FM", "integrator": integrator}],
+                sequence=[{"type": "propagate", "propagator": "P", "spacecraft": ["S"],
+                           "stop": {"type": "duration", "seconds": 6000}}])
+    c, files = run(gmat_script, tmp_path, spec)
+    (final,) = rows(c, files, "final")
+    assert final["sma_km"] == pytest.approx(7000, rel=1e-8)
+
+
+def test_every_third_body(gmat_script, tmp_path):
+    from core.spec.common import BODIES
+    spec = dict(BASE, force_models=[{"name": "FM", "third_bodies": list(BODIES[1:])}],
+                sequence=[{"type": "propagate", "propagator": "P", "spacecraft": ["S"],
+                           "stop": {"type": "duration", "seconds": 600}}])
+    c, files = run(gmat_script, tmp_path, spec)
+    assert "Mercury, Venus, Mars, Jupiter, Saturn, Uranus, Neptune, Pluto};" in c.script
+
+
+def test_target_a_qualified_quantity(gmat_script, tmp_path):
+    spec = dict(BASE, sequence=[{
+        "type": "target",
+        "body": [{"type": "impulsive_burn", "name": "B", "spacecraft": "S",
+                  "delta_v_km_s": [0, 0, 0]}],
+        "vary": [{"burn": "B", "initial_km_s": 0.5}],
+        "achieve": [{"spacecraft": "S", "quantity": "c3_km2_s2", "value": -20}]}])
+    c, files = run(gmat_script, tmp_path, spec)
+    (goal,) = rows(c, files, "targets")
+    assert goal["achieve:0"] == pytest.approx(-20, abs=1e-6)
+    (final,) = rows(c, files, "final")
+    assert -EARTH_MU_KM3_S2 / final["sma_km"] == pytest.approx(-20, abs=1e-5)
+
+
 def test_awkward_sequence_runs_and_reports_no_solver_pass(gmat_script, tmp_path):
     # Finite burn first, a target whose body starts with a burn, back-to-back
     # burns, a burn last: each used to break the fixed-step ephemeris or the tank.
@@ -187,4 +285,4 @@ def test_awkward_sequence_runs_and_reports_no_solver_pass(gmat_script, tmp_path)
     assert epochs == sorted(epochs)
     assert files["E.oem"].count("META_START") >= 3 and "CCSDS_OEM_VERS" in files["EI.oem"]
     (final,) = rows(c, files, "final")
-    assert final["fuel_kg:T"] == pytest.approx(5 - 30 * 440 / (320 * 9.81), abs=1e-9)
+    assert final["fuel_kg@T"] == pytest.approx(5 - 30 * 440 / (320 * 9.81), abs=1e-9)

@@ -1,19 +1,41 @@
 # gmat-mcp
 
-⚠️ Note: This project is currently under development.
-
-MCP (Model Context Protocol) server that lets Claude drive GMAT (General Mission
-Analysis Tool, NASA) to build and analyze space missions. The tools build a
-declarative Mission Spec; every state they return comes from that mission,
+MCP (Model Context Protocol) server that lets an AI assistant drive GMAT (General
+Mission Analysis Tool, NASA) to build and analyze space missions in conversation. The
+tools build a declarative Mission Spec; every state they return comes from that mission,
 compiled to a GMAT script and run in an isolated worker process.
 
+![LEO to GEO Hohmann transfer, 3D view](docs/hohmann_leo_geo_3d.png)
 
+- **Missions**: spacecraft (Keplerian, Cartesian or TLE), force models (Jn harmonics, third
+  bodies, drag, SRP), impulsive and finite burns, GMAT differential-corrector targeting,
+  about 50 GMAT quantities usable as outputs, stop conditions or targets.
+- **Two central bodies**: Earth and Moon (LP165P / GRGM900C gravity). A 91-day lunar
+  frozen orbit (LRO-like) agrees with JPL Horizons to 0.7 km.
+- **Long runs**: a run that outlasts the client's timeout keeps going in the background;
+  the session is saved to disk.
+- **Plots and exports**: interactive 3D trajectory, orbital elements, ground track, GMAT
+  script and Python export.
+
+**Status**: alpha (0.1.0). Developed and tested on Windows 10 with GMAT R2026a; a Linux
+worker is available through Docker. GMAT is not included: install it separately.
+
+## Example
+Without any MCP client, a complete mission (LEO to GEO Hohmann with GMAT targeting) runs from
+the command line:
+```
+python -m core.runner core/spec/examples/hohmann_leo_geo_target.json --job-dir jobs/h1
+```
+Through an MCP client, the same mission is built by conversation, for instance: *"Create a
+400 km circular orbit, plan a Hohmann transfer to GEO, apply both burns with the
+differential corrector and show me the 3D trajectory."*
 
 ## Requirements
 - **GMAT** installed (tested with R2026a), with its shipped data: gravity
-  coefficients (`data/gravity/earth/`), DE421 ephemerides
-  (`data/planetary_ephem/`) and atmosphere models (`data/atmosphere/earth/`) —
-  needed for spherical harmonics, third bodies and drag.
+  coefficients (`data/gravity/earth/`, and `data/gravity/luna/` for lunar
+  missions), DE421 ephemerides (`data/planetary_ephem/`) and atmosphere models
+  (`data/atmosphere/earth/`) — needed for spherical harmonics, third bodies
+  and drag.
 - **Python 3.10+** compatible with the GMAT binding (see `bin/gmatpy/` in your
   GMAT installation).
 - **Python dependencies**: `pip install -r requirements.txt` in the venv
@@ -79,8 +101,11 @@ Checked against the Windows install on the same scripts: identical to ~1e-9
 
 ## Structure
 - `core/spec/` — Mission Spec v1 (Pydantic): the declarative mission description
-  the engine runs; JSON schema in `core/spec/schema.json` (regenerate with
-  `python -m core.spec.schema`), reference missions in `core/spec/examples/`
+  the engine runs; `central_body` (`Earth` by default, or `Luna`) is the body the whole
+  mission orbits (elements, gravity field, default frames, altitudes and burn frames); JSON schema in `core/spec/schema.json` (regenerate with
+  `python -m core.spec.schema`), reference missions in `core/spec/examples/`; the
+  quantities it can report, stop on or target, and the GMAT parameter behind each, are
+  in `core/spec/quantities.py`
 - `core/astro/` — pure astrodynamics, no GMAT import: time scales and sub-satellite point
   (`timescales`), element conversions and time to apsis or node (`elements`), Hohmann,
   bi-elliptic, plane change, escape velocity and Lambert (`transfers`), Tsiolkovsky
@@ -106,18 +131,24 @@ Installed in the `gmat-mcp-env` venv: `mcp`, `matplotlib`, `plotly`, `numpy`,
 and `sgp4` (TLE import). Reinstall if needed:
 `gmat-mcp-env\Scripts\python.exe -m pip install -r requirements.txt`.
 
-## Available tools (35)
-- **Session**: `set_mission`, `get_mission_info`, `reset_session`
+## Available tools (38)
+- **Session**: `set_mission` (name, output folder and `central_body`: Earth or Luna),
+  `get_mission_info`, `reset_session`, `get_job_status` (the latest GMAT runs)
 - **Mission Spec**: `get_mission_spec` (the session as a spec), `run_mission` (runs a
   complete spec on its own)
 - **Spacecraft**: `create_spacecraft` (Keplerian *or* Cartesian state),
   `get_spacecraft_state`, `list_spacecraft`,
   `create_spacecraft_from_tle`, `parse_tle`
 - **Propagation**: `create_propagator` (point-mass by default; optional Jn
-  harmonics, Moon/Sun third bodies, drag, SRP), `propagate`
+  harmonics, Sun/Moon/planet third bodies, drag, SRP; seven integrators), `propagate`
+  (for a duration, until a quantity crosses a value, the next apsis or an epoch,
+  forward or backward)
 - **Maneuvers**: `apply_impulsive_burn`, `create_thruster`,
   `apply_finite_burn` (GMAT finite burn), `target_maneuver` (GMAT differential
-  corrector, Target/Vary/Achieve)
+  corrector, Target/Vary/Achieve, on any numeric quantity)
+- **GMAT quantities**: `list_parameters` (about 50 quantities: elements, time scales,
+  latitude/longitude, beta angle, C3, distance to a body, fuel per tank...),
+  `get_parameters` (their values at the end of the mission, computed by GMAT)
 - **Analysis / viz**: `plot_trajectory_3d`, `plot_orbital_elements`,
   `plot_ground_track`, `export_data`, `get_report`
 - **Export**: `export_script` (GMAT `.script`), `export_python`
@@ -128,9 +159,35 @@ and `sgp4` (TLE import). Reinstall if needed:
   `validate_orbit`, `get_gravitational_parameters`
 
 ## Known limitations
-- **Every call replays the mission**: a tool that returns a state compiles the whole
-  mission and runs it from the start in a new worker (about 1 s for a short LEO mission,
-  more for long propagations). Identical missions are cached in memory.
+- **One central body per mission**: Earth (default) or Luna, chosen with `central_body`
+  (`set_mission` tool, or the field of a spec given to `run_mission`). Around the Moon the
+  gravity models are `LP165P` (degree up to 165, default) and `GRGM900C` (GRAIL, up to 360);
+  the Earth and Sun go in `third_bodies`. There is no drag, TLE, TEME frame or ground track
+  around the Moon, and the analytic tools (Hohmann, Lambert, `validate_orbit`...) stay
+  Earth-based. An Earth-to-Moon transfer in a single mission is not supported yet.
+- **Each command runs alone**: `propagate`, the burns and `target_maneuver` run on a copy of
+  the mission that starts from the final state already known, so a command costs what it flies,
+  not what was flown before; so do `get_spacecraft_state`, `time_to_apsis` and `get_parameters`.
+  The whole mission is replayed (once, then cached) for what needs its history: plots,
+  `export_data`, `get_report`, the ground track. A command restarts from an epoch written to the
+  millisecond, so after an event stop (apsis, quantity) the state can differ from a one-run
+  replay by under a metre (at most ~4 m in low orbit); whole-second durations agree to the
+  millimetre. A mission that measures `elapsed_s` or has an empty tank is replayed whole.
+- **`max_days`** (30 days by default) only bounds the stops that may never happen (apsis, quantity
+  crossing); `stop_epoch` reaches its date whatever it is, and a bound that cuts a propagation
+  short is reported in a `warning`.
+- **Long simulations**: MCP clients give up on a tool call after about 60 s (that limit is
+  the client's, or the bridge to your computer's: the server cannot raise it). A run still
+  going after 45 s (`GMCP_WAIT_S`) keeps running in the background, up to 15 min
+  (`GMCP_RUN_TIMEOUT_S`), and the call fails with "still going". Repeating exactly the same
+  call joins that run and returns its result; `get_job_status` tells whether it is still
+  running. Only one run goes at a time. For weeks around the Moon, propagate in shorter
+  steps or with a lower gravity degree.
+- **Saved session**: the mission being built is written to `output/_session.json` after
+  each change and reloaded when the server starts, so a server restarted by its client finds
+  its spacecraft again (`get_mission_info` then says `restored_from_disk`).
+  `GMCP_SESSION_FILE` changes the path; set it empty to turn saving off. Computed results
+  are not saved: the next call replays the mission.
 - **`target_maneuver`** measures the goal right after the burn. A periapsis-radius goal
   from below is ill-posed (past circularization the current point becomes the
   periapsis): target `sma_km` or `ecc` to circularize.

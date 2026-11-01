@@ -127,6 +127,36 @@ def test_unreachable_target_changes_nothing(mcp_session):
     assert s.get_mission_spec() == before
 
 
+def test_event_stops_backward_and_any_quantity(mcp_session):
+    s = mcp_session
+    s.create_spacecraft("Sat1", 7000, 0.05, 28.5)
+    s.create_propagator("Sat1")
+    apo = s.propagate("Prop_Sat1", stop_apsis="apoapsis")
+    period = 2 * math.pi * math.sqrt(7000**3 / EARTH_MU_KM3_S2)
+    assert apo["duration_sec"] == pytest.approx(period / 2, abs=1e-2)
+    assert apo["ta_deg"] == pytest.approx(180, abs=1e-6)
+    node = s.propagate("Prop_Sat1", stop_quantity="latitude_deg", stop_value=0)
+    assert node["duration_sec"] < period / 2
+    values = s.get_parameters("Sat1", ["latitude_deg", "ta_deg", "radius_km@Moon", "epoch_utc"])
+    assert abs(values["values"]["latitude_deg"]) < 1e-6
+    assert values["values"]["ta_deg"] == pytest.approx(wrap(node["ta_deg"]), abs=1e-6)
+    assert 3.5e5 < values["values"]["radius_km@Luna"] < 4.1e5
+    assert values["values"]["epoch_utc"] == values["epoch"] == node["epoch"]
+    back = s.propagate("Prop_Sat1", stop_epoch="01 Jan 2026 00:00:00.000", backward=True)
+    assert back["epoch"] == "01 Jan 2026 00:00:00.000"
+    assert back["duration_sec"] == pytest.approx(-(apo["duration_sec"] + node["duration_sec"]),
+                                                 abs=1e-3)
+    assert back["ta_deg"] == pytest.approx(0, abs=1e-6) or back["ta_deg"] == pytest.approx(360, abs=1e-6)
+    # A plane change, targeted on the inclination with a normal delta-v.
+    plane = s.target_maneuver("Prop_Sat1", "inc_deg", 30.0, control="normal",
+                              initial_guess_km_s=0.1)
+    assert plane["converged"] and plane["inc_deg"] == pytest.approx(30.0, abs=1e-5)
+
+
+def wrap(angle):
+    return angle % 360.0
+
+
 def test_tle_state_is_converted_by_gmat(mcp_session):
     res = mcp_session.create_spacecraft_from_tle("ISS", *TLE_ISS)
     assert res["norad_id"] == 25544 and res["epoch"] == "01 Jan 2026 12:00:00.000"

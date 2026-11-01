@@ -12,6 +12,7 @@ def register_propagation_tools(mcp):
     def create_propagator(
         spacecraft_name: str,
         step_size_sec: float = 60.0,
+        integrator: str = "PrinceDormand78",
         gravity_degree: int = 0,
         gravity_order: int = None,
         gravity_file: str = "JGM3",
@@ -26,8 +27,8 @@ def register_propagation_tools(mcp):
         srp_area_m2: float = 1.0,
     ) -> dict:
         """
-        Creates a propagator (force model + PrinceDormand78 integrator)
-        for an already-created spacecraft.
+        Creates a propagator (force model + integrator) for an
+        already-created spacecraft.
 
         By default the model is a simple Earth point-mass (2-body),
         consistent with the analytic calculations. Enrich the model according
@@ -38,6 +39,9 @@ def register_propagation_tools(mcp):
         Args:
             spacecraft_name: Name of the existing spacecraft to propagate.
             step_size_sec: Integration step in seconds (default 60s).
+            integrator: "PrinceDormand78" (default), "RungeKutta89",
+                "RungeKutta68", "RungeKutta56", "PrinceDormand45",
+                "PrinceDormand853" or "AdamsBashforthMoulton".
             gravity_degree: Degree of the Earth spherical harmonics.
                 0 (default) = simple point-mass; >=2 enables the field (J2 at
                 degree=2). Max 70 (JGM2/JGM3) or 360 (EGM96).
@@ -45,8 +49,9 @@ def register_propagation_tools(mcp):
                 Set 0 to keep only the zonal terms (J2, J3...).
             gravity_file: Potential model — "JGM3" (default), "JGM2" or
                 "EGM96".
-            third_bodies: List of perturbers, e.g. ["Luna", "Sun"]
-                ("Moon" accepted as an alias of "Luna").
+            third_bodies: List of perturbers among Luna, Sun, Mercury, Venus,
+                Mars, Jupiter, Saturn, Uranus, Neptune, Pluto, e.g.
+                ["Luna", "Sun"] ("Moon" accepted as an alias of "Luna").
             enable_drag: Enables atmospheric drag (lifetime / re-entry).
             atmosphere_model: "MSISE90" (default), "JacchiaRoberts" or
                 "Exponential". Constant solar/geomagnetic flux (F10.7=150).
@@ -60,6 +65,7 @@ def register_propagation_tools(mcp):
         return session.create_propagator(
             spacecraft_name,
             step_size_sec=step_size_sec,
+            integrator=integrator,
             gravity_degree=gravity_degree,
             gravity_order=gravity_order,
             gravity_file=gravity_file,
@@ -75,13 +81,41 @@ def register_propagation_tools(mcp):
         )
 
     @mcp.tool()
-    def propagate(propagator_name: str, duration_sec: float) -> dict:
+    def propagate(
+        propagator_name: str,
+        duration_sec: float = None,
+        stop_quantity: str = None,
+        stop_value: float = None,
+        stop_apsis: str = None,
+        stop_epoch: str = None,
+        backward: bool = False,
+        max_days: float = 30.0,
+    ) -> dict:
         """
-        Propagates an orbit for a given duration and returns the
-        spacecraft's final orbital state.
+        Propagates an orbit until a stopping condition and returns the
+        spacecraft's final orbital state, the epoch reached and the
+        duration flown. Give one or several conditions: GMAT stops on the
+        first one met.
+
+        Examples: duration_sec=3600; stop_quantity="latitude_deg",
+        stop_value=0 (next equator crossing); stop_apsis="periapsis";
+        stop_epoch="02 Jan 2026 00:00:00.000"; stop_quantity="radius_km@Luna",
+        stop_value=66000 (entering the Moon's sphere of influence).
 
         Args:
             propagator_name: Name of the propagator (created via create_propagator).
-            duration_sec: Propagation duration in seconds.
+            duration_sec: Propagation duration in seconds (> 0, also backward).
+            stop_quantity: Any quantity of list_parameters, e.g. "ta_deg",
+                "altitude_km", "beta_angle_deg", "mjd_utc".
+            stop_value: Value at which stop_quantity stops the propagation.
+            stop_apsis: "apoapsis" or "periapsis" (the next one).
+            stop_epoch: UTC epoch 'DD Mon YYYY HH:MM:SS.sss' (backward=True
+                to reach an earlier one).
+            backward: Propagates back in time.
+            max_days: Safety bound for event conditions that never happen.
         """
-        return session.propagate(propagator_name, duration_sec)
+        return session.propagate(
+            propagator_name, duration_sec=duration_sec, stop_quantity=stop_quantity,
+            stop_value=stop_value, stop_apsis=stop_apsis, stop_epoch=stop_epoch,
+            backward=backward, max_days=max_days,
+        )

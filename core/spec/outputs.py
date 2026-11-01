@@ -5,23 +5,20 @@ from typing import Annotated, Literal, Optional, Union
 from pydantic import Field, model_validator
 
 from .common import BaseSpec, Name, RelFile
-
-ReportField = Literal[
-    "epoch_utc", "elapsed_s",
-    "x_km", "y_km", "z_km", "vx_km_s", "vy_km_s", "vz_km_s",
-    "sma_km", "ecc", "inc_deg", "raan_deg", "aop_deg", "ta_deg",
-    "altitude_km", "total_mass_kg",
-]
+from .quantities import ReportQuantity
 
 
 class Report(BaseSpec):
-    """Text table, one row per integrator step."""
+    """Text table: one row per integrator step, or a single row at the end."""
     type: Literal["report"]
     name: Name
     spacecraft: Name
-    fields: list[ReportField] = Field(
+    fields: list[ReportQuantity] = Field(
         ["epoch_utc", "sma_km", "ecc", "inc_deg", "raan_deg", "aop_deg", "ta_deg"],
-        min_length=1)
+        min_length=1, description="Quantities, one column each (see core/spec/quantities.py).")
+    at: Literal["steps", "end"] = Field(
+        "steps", description="steps: a row per integrator step while the spacecraft "
+                             "propagates; end: one row at the end of the sequence.")
     file: Optional[RelFile] = Field(None, description="Defaults to <name>.txt.")
 
     @model_validator(mode="after")

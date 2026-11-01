@@ -3,10 +3,42 @@
 MCP tools related to session reports and exports.
 """
 
+from core.spec.quantities import BODIES, FRAMES, describe_quantities
 from gmat_session import session
 
 
 def register_report_tools(mcp):
+
+    @mcp.tool()
+    def list_parameters() -> dict:
+        """
+        Lists the GMAT quantities the tools accept (get_parameters, the
+        stop_quantity of propagate, the goal_type of target_maneuver), with
+        their unit and what they can be used for.
+
+        A quantity that depends on a body takes "@<body>" (default Earth):
+        "radius_km@Luna" is the distance to the Moon's center. One that
+        depends on a frame takes "@<coordinate system>" (default
+        EarthMJ2000Eq): "raan_deg@EarthFixed". fuel_kg takes "@<tank>".
+        """
+        return {"quantities": describe_quantities(), "bodies": list(BODIES),
+                "coordinate_systems": list(FRAMES)}
+
+    @mcp.tool()
+    def get_parameters(spacecraft_name: str, quantities: list) -> dict:
+        """
+        Returns the values of any GMAT quantities for a spacecraft at the
+        end of the current mission, computed by GMAT itself (see
+        list_parameters for the names).
+
+        Example: quantities=["latitude_deg", "longitude_deg", "altitude_km",
+        "beta_angle_deg", "radius_km@Luna", "epoch_tdb"].
+
+        Args:
+            spacecraft_name: Name of an existing spacecraft.
+            quantities: Quantity names, optionally "@" a body, frame or tank.
+        """
+        return session.get_parameters(spacecraft_name, quantities)
 
     @mcp.tool()
     def get_report() -> dict:

@@ -1,0 +1,32 @@
+{
+  "spec_version": "1",
+  "name": "SSO events and parameters",
+  "description": "Sun-synchronous orbit: stops on a parameter, on an epoch and on the first of two events, a backward propagation, an inclination trim, reports of any GMAT quantity (Earth-fixed frame, distance to the Moon, Sun beta angle).",
+  "epoch": "21 Mar 2026 00:00:00.000",
+  "spacecraft": [
+    {"name": "SSO", "state": {"type": "keplerian", "sma_km": 7078.137, "ecc": 0.001, "inc_deg": 98.2, "raan_deg": 90},
+     "tanks": [{"name": "Tank_SSO", "fuel_mass_kg": 20}]}
+  ],
+  "force_models": [{"name": "FM_SSO", "gravity": {"degree": 4}, "third_bodies": ["Moon", "Sun"]}],
+  "propagators": [{"name": "Prop_SSO", "force_model": "FM_SSO", "integrator": "RungeKutta89"}],
+  "sequence": [
+    {"type": "propagate", "propagator": "Prop_SSO", "spacecraft": ["SSO"],
+     "stop": {"type": "parameter", "quantity": "latitude_deg", "value": 0}},
+    {"type": "target", "name": "DC_Inc",
+     "body": [{"type": "impulsive_burn", "name": "IncTrim", "spacecraft": "SSO", "delta_v_km_s": [0, 0, 0]}],
+     "vary": [{"burn": "IncTrim", "component": 2, "initial_km_s": 0.001}],
+     "achieve": [{"spacecraft": "SSO", "quantity": "inc_deg", "value": 98.25}]},
+    {"type": "propagate", "propagator": "Prop_SSO", "spacecraft": ["SSO"],
+     "stop": [{"type": "apsis", "apsis": "apoapsis"}, {"type": "parameter", "quantity": "beta_angle_deg", "value": 0}]},
+    {"type": "propagate", "propagator": "Prop_SSO", "spacecraft": ["SSO"],
+     "stop": {"type": "epoch", "epoch": "21 Mar 2026 06:00:00.000"}},
+    {"type": "propagate", "propagator": "Prop_SSO", "spacecraft": ["SSO"], "direction": "backward",
+     "stop": {"type": "duration", "seconds": 1800}}
+  ],
+  "outputs": [
+    {"type": "report", "name": "SSO_Track", "spacecraft": "SSO",
+     "fields": ["epoch_utc", "mjd_utc", "latitude_deg", "longitude_deg", "altitude_km", "beta_angle_deg", "radius_km@Luna"]},
+    {"type": "report", "name": "SSO_End", "spacecraft": "SSO", "at": "end",
+     "fields": ["epoch_tdb", "sma_km", "inc_deg@EarthFixed", "raan_deg", "lst_deg", "fuel_kg@Tank_SSO"]}
+  ]
+}
