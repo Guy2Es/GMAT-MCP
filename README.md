@@ -1,3 +1,5 @@
+[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/guy2es-gmat-mcp-badge.png)](https://mseep.ai/app/guy2es-gmat-mcp)
+
 # gmat-mcp
 
 MCP (Model Context Protocol) server that lets an AI assistant drive GMAT (General
