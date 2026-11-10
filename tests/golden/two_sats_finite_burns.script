@@ -1,7 +1,7 @@
 % GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
 % Mission: Two sats, targeting and finite burns
 % spec_version: 1, compiler: 2
-% spec_hash: be391e44d5958ec727a187303592de76fb9fe2d9ba5609fc43a4ba531be10038
+% spec_hash: e037e87e807ea4b164f8444fa195189f016a9cf43c77d398845b78ff970685d6
 
 Create Spacecraft Sat1;
 Sat1.DateFormat = UTCGregorian;

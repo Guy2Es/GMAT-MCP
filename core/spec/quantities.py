@@ -126,6 +126,8 @@ QUANTITIES = {q.name: q for q in (
     _Q("dry_mass_kg", "DryMass", "", "kg", "dry mass"),
     _Q("fuel_kg", "FuelMass", "tank", "kg", "fuel left in a tank (fuel_kg@<tank>)"),
 )}
+# Spellings models use for a quantity of another name (the canonical one is kept).
+ALIASES = {"epoch": "epoch_utc"}
 
 
 @dataclass(frozen=True)
@@ -150,6 +152,7 @@ def parse_quantity(text: str, central_body: str = DEFAULT_CENTRAL_BODY) -> Quant
     if not isinstance(text, str):
         raise ValueError("A quantity is a string such as 'sma_km' or 'radius_km@Luna'.")
     name, sep, qualifier = text.strip().partition("@")
+    name = ALIASES.get(name, name)
     q = QUANTITIES.get(name)
     if q is None:
         raise ValueError(f"Unknown quantity '{name}' (known: {', '.join(QUANTITIES)}).")

@@ -36,9 +36,22 @@ def register_mission_tools(mcp):
         ephemeris contents are not returned, only their file and row count.
 
         A run still going after ~45 s is not waited for any longer (the client
-        gives up at 60 s): the call fails with "still going" and the run goes on
-        in the background, up to 15 min. Repeat exactly the same call to get the
+        gives up at 60 s): the call returns {"status": "running",
+        "retry_same_call": true} (not an error) and the run goes on in the
+        background, up to 15 min. Repeat exactly the same call to get the
         result, and see get_job_status.
+
+        Minimal spec (a 1-hour flight, point-mass Earth; names are free):
+        {"spec_version": "1", "name": "Demo",
+         "spacecraft": [{"name": "Sat", "epoch": "01 Jan 2026 00:00:00.000",
+            "state": {"type": "keplerian", "sma_km": 7000, "ecc": 0.001, "inc_deg": 28.5}}],
+         "force_models": [{"name": "FM", "gravity": {"degree": 4}}],
+         "propagators": [{"name": "Prop", "force_model": "FM"}],
+         "sequence": [{"type": "propagate", "propagator": "Prop", "spacecraft": ["Sat"],
+            "stop": {"type": "duration", "seconds": 3600}}]}
+        Around the Moon add "central_body": "Luna" and a gravity "file"
+        ("GRGM900C" or "LP165P"). The easiest way to get a valid spec is to
+        build the mission with the tools and read get_mission_spec.
 
         Args:
             spec: The Mission Spec, as a JSON object.

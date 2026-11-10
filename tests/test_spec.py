@@ -291,7 +291,7 @@ LUNA_STATE = {"type": "keplerian", "sma_km": 1843.2, "ecc": 0.04, "inc_deg": 90}
 def lunar(**patch):
     """BASE around the Moon: a lunar orbit, the LP165P field, no drag."""
     data = mission(central_body="Luna", spacecraft=[sat(state=LUNA_STATE)],
-                   force_models=[{"name": "FM", "gravity": {"degree": 50},
+                   force_models=[{"name": "FM", "gravity": {"degree": 50, "file": "LP165P"},
                                   "third_bodies": ["Earth", "Sun"]}])
     data.update(patch)
     return data
@@ -305,7 +305,12 @@ def test_central_body_defaults_to_earth_and_accepts_the_moon_alias():
 def test_lunar_gravity_model_is_chosen_by_the_central_body():
     g = load_mission(lunar()).force_models[0].gravity
     assert g.model_for("Luna") == "LP165P" and g.potential_file("Luna") == "LP165P.cof"
-    assert g.model_for("Earth") == "JGM3"
+    assert load_mission(mission(force_models=[{"name": "FM", "gravity": {"degree": 4}}]))         .force_models[0].gravity.model_for("Earth") == "JGM3"
+    # around the Moon a field must name its model: the two differ by weeks of lifetime
+    point_mass = load_mission(lunar(force_models=[{"name": "FM"}])).force_models[0].gravity
+    assert point_mass.model_for("Luna") == "LP165P"
+    with pytest.raises(ValueError, match="gravity_file is required around Luna.*GRGM900C"):
+        load_mission(lunar(force_models=[{"name": "FM", "gravity": {"degree": 2}}]))
     fm = {"name": "FM", "gravity": {"degree": 360, "file": "GRGM900C"}}
     grail = load_mission(lunar(force_models=[fm])).force_models[0].gravity
     assert grail.potential_file("Luna") == "grgm900c.cof"
@@ -316,7 +321,8 @@ def test_lunar_gravity_model_is_chosen_by_the_central_body():
      r"force_models\[0\].gravity: The JGM3 model is not a Luna model"),
     (mission(force_models=[{"name": "FM", "gravity": {"degree": 4, "file": "LP165P"}}]),
      "not a Earth model"),
-    (lunar(force_models=[{"name": "FM", "gravity": {"degree": 166}}]), "exceeds the maximum"),
+    (lunar(force_models=[{"name": "FM", "gravity": {"degree": 166, "file": "LP165P"}}]),
+     "exceeds the maximum"),
     (lunar(force_models=[{"name": "FM", "third_bodies": ["Luna"]}]),
      "Luna is the central body"),
     (mission(force_models=[{"name": "FM", "third_bodies": ["Earth"]}]),

@@ -73,7 +73,7 @@ class Propagate(BaseSpec):
         description="One stopping condition, or a list: GMAT stops on the first one met.")
     direction: Literal["forward", "backward"] = "forward"
     max_days: float = Field(
-        30.0, gt=0, description="Safety bound for event stops (apsis, altitude, parameter, "
+        60.0, gt=0, description="Safety bound for event stops (apsis, altitude, parameter, "
                                 "epoch) that may never happen; ignored for duration stops.")
 
     @property

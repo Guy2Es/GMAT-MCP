@@ -1,7 +1,7 @@
 % GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
 % Mission: SSO events and parameters
 % spec_version: 1, compiler: 2
-% spec_hash: dae018495283c4b17b81f3b3d84a947af182c8158824076369bf3377a4bf30eb
+% spec_hash: b21c19a48cc1044d20c00e299373612780ac7a7d1f4906e26f4e99817909a486
 
 Create Spacecraft SSO;
 SSO.DateFormat = UTCGregorian;
@@ -96,15 +96,15 @@ GMCP_Targets.ZeroFill = Off;
 
 BeginMissionSequence;
 
-Propagate Prop_SSO(SSO) {SSO.Earth.Latitude = 0.0, SSO.ElapsedDays = 30.0};
+Propagate Prop_SSO(SSO) {SSO.Earth.Latitude = 0.0, SSO.ElapsedDays = 60.0};
 Target DC_Inc {SolveMode = Solve, ExitMode = SaveAndContinue};
    Vary DC_Inc(IncTrim.Element2 = 0.001, {Perturbation = 1e-05, Lower = -1e+30, Upper = 1e+30, MaxStep = 0.5});
    Maneuver 'IncTrim' IncTrim(SSO);
    Achieve DC_Inc(SSO.EarthMJ2000Eq.INC = 98.25, {Tolerance = 1e-05});
 EndTarget;
 Report GMCP_Targets IncTrim.Element2 SSO.EarthMJ2000Eq.INC;
-Propagate Prop_SSO(SSO) {SSO.Apoapsis, SSO.Earth.BetaAngle = 0.0, SSO.ElapsedDays = 30.0};
-Propagate Prop_SSO(SSO) {SSO.UTCModJulian = 31120.75, SSO.ElapsedDays = 30.0};
+Propagate Prop_SSO(SSO) {SSO.Apoapsis, SSO.Earth.BetaAngle = 0.0, SSO.ElapsedDays = 60.0};
+Propagate Prop_SSO(SSO) {SSO.UTCModJulian = 31120.75, SSO.ElapsedDays = 60.0};
 Propagate BackProp Prop_SSO(SSO) {SSO.ElapsedSecs = -1800.0};
 
 Report GMCP_Final SSO.UTCGregorian SSO.EarthMJ2000Eq.X SSO.EarthMJ2000Eq.Y SSO.EarthMJ2000Eq.Z SSO.EarthMJ2000Eq.VX SSO.EarthMJ2000Eq.VY SSO.EarthMJ2000Eq.VZ SSO.Earth.SMA SSO.Earth.ECC SSO.EarthMJ2000Eq.INC SSO.EarthMJ2000Eq.RAAN SSO.EarthMJ2000Eq.AOP SSO.Earth.TA SSO.TotalMass SSO.Tank_SSO.FuelMass;

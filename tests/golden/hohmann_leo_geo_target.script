@@ -1,7 +1,7 @@
 % GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
 % Mission: Hohmann LEO to GEO by targeting
 % spec_version: 1, compiler: 2
-% spec_hash: 5df8bc30c659f27dce103844022ae98fcdb80b706f13144a8dbd6ecfd0721cef
+% spec_hash: e4f437ad952f58d7cc1ec729d479c87677e46ee5ccffb8bf89c3d0205b1aec87
 
 Create Spacecraft GeoSat;
 GeoSat.DateFormat = UTCGregorian;
@@ -109,7 +109,7 @@ Target DC_Transfer {SolveMode = Solve, ExitMode = SaveAndContinue};
 EndTarget;
 Report GMCP_Targets TOI.Element1 GeoSat.Earth.RadApo;
 Toggle GeoSat_OEM On;
-Propagate Prop(GeoSat) {GeoSat.Apoapsis, GeoSat.ElapsedDays = 30.0};
+Propagate Prop(GeoSat) {GeoSat.Apoapsis, GeoSat.ElapsedDays = 60.0};
 Target DC_Circularize {SolveMode = Solve, ExitMode = SaveAndContinue};
    Vary DC_Circularize(GOI.Element1 = 1.0, {Perturbation = 1e-05, Lower = 0.0, Upper = 2.5, MaxStep = 0.5});
    Maneuver 'GOI' GOI(GeoSat);

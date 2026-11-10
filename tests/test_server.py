@@ -46,11 +46,16 @@ async def call(session, tool, **args) -> dict:
 
 def test_the_server_lists_its_tools():
     async def scenario(session):
-        return [t.name for t in (await session.list_tools()).tools]
-    names = mcp_client(scenario)
-    assert len(names) == 38
+        return {t.name: t for t in (await session.list_tools()).tools}
+    tools = mcp_client(scenario)
+    assert len(tools) == 38
     assert {"get_mission_spec", "run_mission", "target_maneuver", "export_script",
-            "list_parameters", "get_parameters", "get_job_status"} <= set(names)
+            "list_parameters", "get_parameters", "get_job_status"} <= set(tools)
+    # the "running" wrapper keeps every tool's own arguments
+    props = tools["create_propagator"].inputSchema["properties"]
+    assert {"spacecraft_name", "propagator_name", "gravity_file", "replace"} <= set(props)
+    assert "replace" in tools["create_spacecraft"].inputSchema["properties"]
+    assert tools["propagate"].inputSchema["properties"]["max_days"]["default"] == 60.0
 
 
 @pytest.mark.gmat

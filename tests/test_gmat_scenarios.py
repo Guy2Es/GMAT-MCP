@@ -227,7 +227,8 @@ def test_lunar_orbit_through_the_session(mcp_session, tmp_path):
     s = mcp_session
     s.set_mission("Lunar", base_path=str(tmp_path), central_body="Luna")
     s.create_spacecraft("Orbiter", sma_km=1838.2, ecc=0.0, inc_deg=90)
-    s.create_propagator("Orbiter", gravity_degree=20, third_bodies=["Earth", "Sun"])
+    s.create_propagator("Orbiter", gravity_degree=20, gravity_file="LP165P",
+                        third_bodies=["Earth", "Sun"])
     out = s.propagate("Prop_Orbiter", 3600)
     assert out["duration_sec"] == 3600
     assert out["sma_km"] == pytest.approx(1838.2, abs=15)   # osculating, mascons at degree 20
@@ -307,7 +308,8 @@ def test_chained_lunar_commands_equal_the_whole_mission(mcp_session, tmp_path):
     s = mcp_session
     s.set_mission("ChainMoon", base_path=str(tmp_path), central_body="Luna")
     s.create_spacecraft("Sat1", 1843.2, 0.04, 90, aop_deg=270)
-    s.create_propagator("Sat1", gravity_degree=20, third_bodies=["Earth", "Sun"])
+    s.create_propagator("Sat1", gravity_degree=20, gravity_file="LP165P",
+                        third_bodies=["Earth", "Sun"])
     s.propagate("Prop_Sat1", 7200)
     s.propagate("Prop_Sat1", 7200)
     _assert_same_final(s, tmp_path, pos_tol_km=1e-4)
@@ -321,6 +323,24 @@ def test_stop_epoch_reaches_a_date_beyond_the_default_max_days(mcp_session, tmp_
     out = s.propagate("Prop_Sat1", stop_epoch="15 Mar 2026 00:00:00.000")   # 73 days
     assert out["epoch"] == "15 Mar 2026 00:00:00.000" and "warning" not in out
     assert out["duration_sec"] == pytest.approx(73 * 86400, abs=0.01)
+
+
+def test_a_duration_horizon_with_an_event_is_not_cut_by_the_bound(mcp_session, tmp_path):
+    # Benchmark trap: "60 days or until impact" used to stop at 30 days, the
+    # default bound, with a warning in last position.
+    s = mcp_session
+    s.set_mission("Horizon", base_path=str(tmp_path))
+    s.create_spacecraft("Sat1", 7000, 0.001, 28.5)
+    s.create_propagator("Sat1", step_size_sec=300)
+    out = s.propagate("Prop_Sat1", duration_sec=35 * 86400,
+                      stop_quantity="periapsis_radius_km", stop_value=6400)   # never reached
+    assert out["stop_met"] and out["stop_reason"] == "duration"
+    assert out["duration_sec"] == pytest.approx(35 * 86400, abs=1)
+    assert out["elapsed_total_sec"] == pytest.approx(35 * 86400, abs=1)
+    cut = s.propagate("Prop_Sat1", stop_quantity="periapsis_radius_km", stop_value=6400,
+                      max_days=1)
+    assert cut["stop_met"] is False and cut["stop_reason"] == "max_days"
+    assert cut["elapsed_total_sec"] == pytest.approx(36 * 86400, abs=1)
 
 
 def test_plots_use_a_decimated_history_that_keeps_the_burns(mcp_session, tmp_path):

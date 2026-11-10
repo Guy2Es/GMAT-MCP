@@ -1,7 +1,7 @@
 % GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
 % Mission: ISS from TLE
 % spec_version: 1, compiler: 2
-% spec_hash: bc0e5c4e93a73377d768191be0c8db83f684879bcb52b03ad399eb307983cd96
+% spec_hash: 4ec07ffea63c4cdc1ca915365a0fbf06be6131d7312a7347217353b6b9799d4e
 
 Create CoordinateSystem GMCP_TEME;
 GMCP_TEME.Origin = Earth;

@@ -11,8 +11,10 @@ from tools.targeting import register_targeting_tools
 from tools.tle import register_tle_tools
 from tools.astro_utils import register_astro_tools
 from tools.mission import register_mission_tools
+from tools.running import install as install_running
 
 mcp = FastMCP("gmat-mcp")
+install_running(mcp)   # a run longer than ~45 s answers status "running", not an error
 
 register_session_tools(mcp)
 register_spacecraft_tools(mcp)

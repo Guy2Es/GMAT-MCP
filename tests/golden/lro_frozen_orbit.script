@@ -1,7 +1,7 @@
 % GMAT script compiled by gmat-mcp from a Mission Spec: edit the spec, not this file.
 % Mission: LRO-like lunar orbit
 % spec_version: 1, compiler: 2
-% spec_hash: 923996a7c93b1f760b90e6d8a84ce34d3b762daba311791337bb463a4bee8de4
+% spec_hash: 9fc7d45165862acdde12824da9d7e1e86c736c3cbc162827e9f40c167a80cf7c
 
 Create CoordinateSystem LunaMJ2000Eq;
 LunaMJ2000Eq.Origin = Luna;

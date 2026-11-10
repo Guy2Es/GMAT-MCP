@@ -165,24 +165,24 @@ def test_predictor_corrector_error_bounds_sit_below_the_accuracy():
 @pytest.mark.parametrize("stop, expected", [
     ({"type": "duration", "seconds": 600}, "Sat1.ElapsedSecs = 600.0"),
     ({"type": "elapsed_days", "days": 2}, "Sat1.ElapsedDays = 2.0"),
-    ({"type": "apsis", "apsis": "periapsis"}, "Sat1.Periapsis, Sat1.ElapsedDays = 30.0"),
+    ({"type": "apsis", "apsis": "periapsis"}, "Sat1.Periapsis, Sat1.ElapsedDays = 60.0"),
     ({"type": "apsis", "apsis": "apoapsis", "spacecraft": "Sat2"},
-     "Sat2.Apoapsis, Sat2.ElapsedDays = 30.0"),
-    ({"type": "altitude", "altitude_km": 200}, "Sat1.Earth.Altitude = 200.0, Sat1.ElapsedDays = 30.0"),
+     "Sat2.Apoapsis, Sat2.ElapsedDays = 60.0"),
+    ({"type": "altitude", "altitude_km": 200}, "Sat1.Earth.Altitude = 200.0, Sat1.ElapsedDays = 60.0"),
     ({"type": "apsis", "apsis": "periapsis", "body": "Moon"},
-     "Sat1.Luna.Periapsis, Sat1.ElapsedDays = 30.0"),
+     "Sat1.Luna.Periapsis, Sat1.ElapsedDays = 60.0"),
     ({"type": "parameter", "quantity": "latitude_deg", "value": 0, "spacecraft": "Sat2"},
-     "Sat2.Earth.Latitude = 0.0, Sat2.ElapsedDays = 30.0"),
+     "Sat2.Earth.Latitude = 0.0, Sat2.ElapsedDays = 60.0"),
     ({"type": "parameter", "quantity": "radius_km@Luna", "value": 66000},
-     "Sat1.Luna.RMAG = 66000.0, Sat1.ElapsedDays = 30.0"),
+     "Sat1.Luna.RMAG = 66000.0, Sat1.ElapsedDays = 60.0"),
     ({"type": "parameter", "quantity": "fuel_kg@Tank1", "value": 1},
-     "Sat1.Tank1.FuelMass = 1.0, Sat1.ElapsedDays = 30.0"),
+     "Sat1.Tank1.FuelMass = 1.0, Sat1.ElapsedDays = 60.0"),
     # GMAT's ModJulian is JD - 2430000: 01 Jan 2026 12:00 UTC is 31042.
     ({"type": "epoch", "epoch": "01 Jan 2026 18:00:00"},
-     "Sat1.UTCModJulian = 31042.25, Sat1.ElapsedDays = 30.0"),
+     "Sat1.UTCModJulian = 31042.25, Sat1.ElapsedDays = 60.0"),
     ([{"type": "duration", "seconds": 600}, {"type": "apsis", "apsis": "apoapsis"},
       {"type": "parameter", "quantity": "ta_deg", "value": 90, "spacecraft": "Sat2"}],
-     "Sat1.ElapsedSecs = 600.0, Sat1.Apoapsis, Sat2.Earth.TA = 90.0, Sat1.ElapsedDays = 30.0"),
+     "Sat1.ElapsedSecs = 600.0, Sat1.Apoapsis, Sat2.Earth.TA = 90.0, Sat1.ElapsedDays = 60.0"),
     ([{"type": "duration", "seconds": 600}, {"type": "elapsed_days", "days": 1}],
      "Sat1.ElapsedSecs = 600.0, Sat1.ElapsedDays = 1.0"),
 ])
@@ -208,7 +208,7 @@ def test_backward_propagation_negates_durations_and_the_guard():
                           "stop": [{"type": "duration", "seconds": 600},
                                    {"type": "apsis", "apsis": "periapsis"}]}])
     assert ("Propagate BackProp Prop(Sat1) {Sat1.ElapsedSecs = -600.0, Sat1.Periapsis, "
-            "Sat1.ElapsedDays = -30.0};") in s
+            "Sat1.ElapsedDays = -60.0};") in s
 
 
 def test_propagate_several_spacecraft_with_a_guard():
@@ -401,7 +401,8 @@ def lunar_script(**patch) -> str:
         central_body="Luna",
         spacecraft=[sat(state={"type": "keplerian", "sma_km": 1843.2, "ecc": 0.04,
                                "inc_deg": 90})],
-        force_models=[{"name": "FM", "gravity": {"degree": 50}, "third_bodies": ["Earth", "Sun"],
+        force_models=[{"name": "FM", "gravity": {"degree": 50, "file": "LP165P"},
+                       "third_bodies": ["Earth", "Sun"],
                        "srp": True}])
     data.update(patch)
     return script(**data)

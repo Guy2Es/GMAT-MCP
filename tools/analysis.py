@@ -5,7 +5,9 @@ orbital-element evolution, ground track, CSV/JSON export.
 
 The matplotlib plots are returned as a FastMCP Image (inline display in the
 Claude Desktop chat) AND saved as PNG on disk; the interactive_html=True
-parameter additionally produces an interactive plotly .html.
+parameter additionally produces an interactive plotly .html. With
+GMCP_PLOT_IMAGES=0 (models or providers without image input) a plot answers
+its JSON summary only; the PNG is still written.
 """
 import csv
 import json
@@ -19,6 +21,19 @@ import matplotlib.pyplot as plt
 from mcp.server.fastmcp import Image
 
 from gmat_session import session
+
+
+def images_enabled() -> bool:
+    """$GMCP_PLOT_IMAGES=0 (or false/no/off): the plots answer their JSON summary only."""
+    return os.environ.get("GMCP_PLOT_IMAGES", "1").strip().lower() not in ("0", "false", "no",
+                                                                          "off")
+
+
+def _answer(png_path: str, summary: dict):
+    """The image and its summary, or the summary alone for clients without image input."""
+    if not images_enabled():
+        return {**summary, "image_returned": False}
+    return [Image(path=png_path), json.dumps(summary)]
 
 
 def _maneuver_points(propagator_name: str) -> list:
@@ -215,7 +230,7 @@ def register_analysis_tools(mcp):
 
         summary = {"png": png_path, "html": html_path,
                    "propagators_plotted": propagator_names}
-        return [Image(path=png_path), json.dumps(summary)]
+        return _answer(png_path, summary)
 
     @mcp.tool()
     def plot_orbital_elements(propagator_name: str,
@@ -280,7 +295,7 @@ def register_analysis_tools(mcp):
 
         summary = {"png": png_path, "html": html_path,
                    "maneuvers_marked": [b for b, _ in burns]}
-        return [Image(path=png_path), json.dumps(summary)]
+        return _answer(png_path, summary)
 
     @mcp.tool()
     def plot_ground_track(propagator_name: str,
@@ -349,4 +364,4 @@ def register_analysis_tools(mcp):
 
         summary = {"png": png_path, "html": html_path,
                    "point_count": len(track)}
-        return [Image(path=png_path), json.dumps(summary)]
+        return _answer(png_path, summary)

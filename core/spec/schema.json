@@ -375,7 +375,7 @@
             }
           ],
           "default": null,
-          "description": "Potential model. Earth: JGM2, JGM3 (default) or EGM96; Luna: LP165P (default) or GRGM900C.",
+          "description": "Potential model. Earth: JGM2, JGM3 (default) or EGM96; Luna: GRGM900C or LP165P, required for degree >= 2.",
           "title": "File"
         }
       },
@@ -601,7 +601,7 @@
           "type": "string"
         },
         "max_days": {
-          "default": 30.0,
+          "default": 60.0,
           "description": "Safety bound for event stops (apsis, altitude, parameter, epoch) that may never happen; ignored for duration stops.",
           "exclusiveMinimum": 0,
           "title": "Max Days",

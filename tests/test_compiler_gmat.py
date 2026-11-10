@@ -329,7 +329,7 @@ def test_lunar_gravity_field_perturbs_the_orbit(gmat_script, tmp_path):
     sat = LUNAR["spacecraft"][0]
     spec = lunar(
         spacecraft=[dict(sat, name="Point"), dict(sat, name="Field")],
-        force_models=[{"name": "FMp"}, {"name": "FMf", "gravity": {"degree": 50}}],
+        force_models=[{"name": "FMp"}, {"name": "FMf", "gravity": {"degree": 50, "file": "LP165P"}}],
         propagators=[{"name": "Pp", "force_model": "FMp", "max_step_s": 300},
                      {"name": "Pf", "force_model": "FMf", "max_step_s": 300}],
         sequence=[{"type": "propagate", "propagator": "Pp", "spacecraft": ["Point"],

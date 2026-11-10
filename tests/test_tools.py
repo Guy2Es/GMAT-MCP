@@ -3,7 +3,7 @@
 import pytest
 
 from core import astro
-from tools.analysis import _decimate
+from tools.analysis import _answer, _decimate
 
 DELEGATIONS = [
     ("suggest_hohmann_transfer", (6778.137, 42164.0), astro.hohmann),
@@ -37,3 +37,13 @@ def test_decimate_bounds_and_keeps_last():
     assert len(out) <= 5001
     assert out[0] == 0 and out[-1] == 43200
     assert _decimate(samples[:10], 5000) == samples[:10]
+
+
+def test_plots_can_answer_without_an_image(monkeypatch, tmp_path):
+    png = tmp_path / "p.png"
+    png.write_bytes(b"\x89PNG")
+    monkeypatch.delenv("GMCP_PLOT_IMAGES", raising=False)
+    image, summary = _answer(str(png), {"png": str(png)})
+    assert type(image).__name__ == "Image" and '"png"' in summary
+    monkeypatch.setenv("GMCP_PLOT_IMAGES", "0")
+    assert _answer(str(png), {"png": str(png)}) == {"png": str(png), "image_returned": False}

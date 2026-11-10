@@ -21,13 +21,16 @@ def register_session_tools(mcp):
 
         Args:
             name: Mission name (used as folder name).
-            base_path: Optional base folder (default: project folder).
+            base_path: Optional base folder (default: project folder). Best
+                left out; an unwritable folder falls back to the default with
+                a "warning".
             central_body: Body the whole mission orbits: "Earth" (default) or
                 "Luna" ("Moon" accepted). Elements, gravity field, altitudes
                 and burn frames are relative to it, so set it before creating
-                spacecraft (reset_session() first to change it). Around Luna, use
-                gravity_file "LP165P" (default) or "GRGM900C"; the Earth then
-                belongs in third_bodies. No drag or TLE around the Moon.
+                spacecraft (reset_session() first to change it). Around Luna,
+                create_propagator needs gravity_file "GRGM900C" or "LP165P" for
+                any field (gravity_degree >= 2); the Earth then belongs in
+                third_bodies. No drag or TLE around the Moon.
         """
         return session.set_mission(name, base_path, central_body)
 
@@ -50,8 +53,8 @@ def register_session_tools(mcp):
         (running / done / failed), elapsed seconds and job folder.
 
         A propagation, burn or target that takes more than ~45 s does not make
-        the call wait for the client's 60 s limit: it answers "still going" and the
-        run continues in the background (up to 15 min). Repeat the same call to
+        the call wait for the client's 60 s limit: it answers {"status": "running",
+        "retry_same_call": true} and the run continues in the background (up to 15 min). Repeat the same call to
         get the result. This tool tells whether such a run is still going,
         without starting anything.
         """
@@ -65,6 +68,7 @@ def register_session_tools(mcp):
         server. The mission name, output folder and central body are kept.
 
         Useful to reuse an already-taken name, or to chain a new mission
-        within the same process.
+        within the same process. To redo a single spacecraft or propagator
+        instead, call create_spacecraft / create_propagator with replace=True.
         """
         return session.reset()

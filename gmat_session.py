@@ -9,6 +9,7 @@ kept only if its run succeeds: a failed run leaves the session as it was.
 """
 import bisect
 import copy
+import difflib
 import functools
 import hashlib
 import json
@@ -55,6 +56,8 @@ JOBS_KEPT = 20
 # background and the call ends with RunPending; repeating the same call joins it.
 # The GMAT worker itself may take up to RUN_TIMEOUT_S.
 WAIT_S = 45.0
+# Safety bound of the event stops (apsis, quantity) that may never happen.
+DEFAULT_MAX_DAYS = 60.0
 RUN_TIMEOUT_S = 900.0
 STATE_VERSION = 1
 
@@ -273,17 +276,29 @@ class GmatSession:
         if not sanitized or sanitized in (".", ".."):
             raise ValueError(f"Invalid mission name: '{name}'.")
 
-        base = base_path or PROJECT_DIR
-        output_dir = os.path.join(base, "output", sanitized)
-        os.makedirs(output_dir, exist_ok=True)
+        warning = None
+        output_dir = os.path.join(base_path or PROJECT_DIR, "output", sanitized)
+        try:
+            os.makedirs(output_dir, exist_ok=True)
+        except OSError as e:
+            if not base_path:
+                raise
+            fallback = os.path.join(PROJECT_DIR, "output", sanitized)
+            os.makedirs(fallback, exist_ok=True)
+            warning = (f"base_path '{base_path}' cannot be used ({e.strerror or e}): the "
+                       f"mission folder is the default one, {fallback}.")
+            output_dir = fallback
 
         self.mission_name = sanitized
         self.output_dir = output_dir
         if central_body is not None:
             self._set_central_body(self._draft, central_body)
 
-        return {"mission_name": sanitized, "output_dir": output_dir,
-                "central_body": self.central_body}
+        out = {"mission_name": sanitized, "output_dir": output_dir,
+               "central_body": self.central_body}
+        if warning:
+            out["warning"] = warning
+        return out
 
     @staticmethod
     def _set_central_body(draft: dict, central_body: str) -> None:
@@ -337,6 +352,8 @@ class GmatSession:
             "propagators_cleared": n_props,
             "mission_name": self.mission_name,
             "output_dir": self.output_dir,
+            "note": "Nothing is left: create the spacecraft and propagators again; they "
+                    "start from their creation state.",
         }
 
     # --- Spec and runs ----------------------------------------------------------
@@ -522,10 +539,72 @@ class GmatSession:
     def _sat(self, draft: dict, name: str) -> dict:
         return next(sc for sc in draft["spacecraft"] if sc["name"] == name)
 
-    def _entry(self, propagator_name: str) -> dict:
-        if propagator_name not in self.propagators:
-            raise ValueError(f"No propagator named '{propagator_name}' in this session.")
-        return self.propagators[propagator_name]
+    def _resolve_propagator(self, name: str) -> str:
+        """
+        The propagator called `name`; a spacecraft name stands for its propagator
+        when it has exactly one (models often pass 'Sat' for 'Prop_Sat').
+        """
+        if name in self.propagators:
+            return name
+        own = [p for p, e in self.propagators.items() if e["spacecraft_name"] == name]
+        if len(own) == 1:
+            return own[0]
+        if own:
+            hint = f" Spacecraft '{name}' has several propagators: {', '.join(own)}."
+        elif self.propagators:
+            hint = f" Did you mean '{difflib.get_close_matches(name, list(self.propagators), 1, 0)[0]}'? " \
+                   f"(propagators: {', '.join(self.propagators)})"
+        else:
+            hint = " Create one with create_propagator first."
+        raise ValueError(f"No propagator named '{name}' in this session.{hint}")
+
+    # --- Replacing an object: the spacecraft starts again from its creation ------
+
+    @staticmethod
+    def _strings(obj) -> set:
+        """Every string value inside a command (names of spacecraft, propagators...)."""
+        if isinstance(obj, str):
+            return {obj}
+        if isinstance(obj, dict):
+            return set().union(*map(GmatSession._strings, obj.values())) if obj else set()
+        if isinstance(obj, list):
+            return set().union(*map(GmatSession._strings, obj)) if obj else set()
+        return set()
+
+    def _strip_history(self, draft: dict, sat_name: str) -> int:
+        """
+        Removes from `draft` every command that flies `sat_name` (the spacecraft
+        then starts again from its creation state); returns how many. A command
+        that also flies another spacecraft cannot be split: reset_session then.
+        """
+        others = {sc["name"] for sc in draft["spacecraft"]} - {sat_name}
+        kept, removed = [], 0
+        for cmd in draft["sequence"]:
+            names = self._strings(cmd)
+            if sat_name not in names:
+                kept.append(cmd)
+                continue
+            if names & others:
+                raise ValueError(
+                    f"A {cmd['type']} command flies '{sat_name}' together with "
+                    f"{sorted(names & others)}: it cannot be undone for '{sat_name}' alone. "
+                    f"Call reset_session to start over.")
+            removed += 1
+        draft["sequence"] = kept
+        return removed
+
+    def _forget_history(self, sat_name: str) -> None:
+        """The session side of _strip_history: the propagators of `sat_name` flew nothing."""
+        for e in self.propagators.values():
+            if e["spacecraft_name"] == sat_name:
+                e["timeline"], e["total_propagated_sec"] = [], 0.0
+
+    @staticmethod
+    def _drop_propagator(draft: dict, prop_name: str) -> None:
+        fm = next((p["force_model"] for p in draft["propagators"] if p["name"] == prop_name),
+                  None)
+        draft["propagators"] = [p for p in draft["propagators"] if p["name"] != prop_name]
+        draft["force_models"] = [f for f in draft["force_models"] if f["name"] != fm]
 
     def _elapsed(self, sat_name: str) -> float:
         """Time flown by a spacecraft so far, all its propagators together."""
@@ -541,27 +620,52 @@ class GmatSession:
 
     # --- Spacecraft -------------------------------------------------------------
 
-    def _add_spacecraft(self, sat: dict) -> None:
-        if any(sc["name"] == sat["name"] for sc in self._draft["spacecraft"]):
-            raise ValueError(
-                f"A spacecraft named '{sat['name']}' already exists in this session."
-            )
+    def _add_spacecraft(self, sat: dict, replace: bool = False) -> dict:
+        """
+        Adds `sat` to the mission. With replace=True an existing spacecraft of
+        that name is removed first, with its propagators and every command that
+        flew it. Returns what was removed.
+        """
         draft = copy.deepcopy(self._draft)
+        removed = {"commands_removed": 0, "propagators_removed": []}
+        if any(sc["name"] == sat["name"] for sc in draft["spacecraft"]):
+            if not replace:
+                raise ValueError(
+                    f"A spacecraft named '{sat['name']}' already exists in this session, "
+                    f"with other values. Pass replace=True to recreate it (its propagators "
+                    f"and commands are removed), or call reset_session to start over.")
+            removed["commands_removed"] = self._strip_history(draft, sat["name"])
+            removed["propagators_removed"] = [p for p, e in self.propagators.items()
+                                              if e["spacecraft_name"] == sat["name"]]
+            for p in removed["propagators_removed"]:
+                self._drop_propagator(draft, p)
+            draft["spacecraft"] = [sc for sc in draft["spacecraft"] if sc["name"] != sat["name"]]
         draft["spacecraft"].append(sat)
         self._validate(draft)
         self._draft = draft
+        for p in removed["propagators_removed"]:
+            del self.propagators[p]
+        return removed
+
+    def _same_spacecraft(self, name: str, epoch: str, state: dict) -> bool:
+        old = next((sc for sc in self._draft["spacecraft"] if sc["name"] == name), None)
+        return old is not None and old.get("epoch") == epoch and old.get("state") == state
 
     @_persisted
     def create_spacecraft(self, name: str, sma_km: float = None, ecc: float = None,
                           inc_deg: float = None, raan_deg: float = 0.0,
                           aop_deg: float = 0.0, ta_deg: float = 0.0,
                           epoch: str = "01 Jan 2026 00:00:00.000",
-                          cartesian_state: list = None) -> dict:
+                          cartesian_state: list = None, replace: bool = False) -> dict:
         """
         Creates a spacecraft, either from Keplerian elements (sma_km/ecc/inc_deg...)
         or from a cartesian state [x, y, z, vx, vy, vz] (km, km/s) in the
         inertial MJ2000Eq frame of the central body (EarthMJ2000Eq by default).
         The two modes are mutually exclusive.
+
+        The same call made twice returns the existing spacecraft ("reused").
+        replace=True recreates a spacecraft of that name: its propagators and
+        every command that flew it are removed.
         """
         if cartesian_state is not None:
             if sma_km is not None or ecc is not None or inc_deg is not None:
@@ -581,16 +685,27 @@ class GmatSession:
         elif sma_km is None or ecc is None or inc_deg is None:
             raise ValueError(
                 "Provide either the Keplerian elements (sma_km, ecc, inc_deg), "
-                "or a cartesian_state."
+                "or a cartesian_state. Examples: create_spacecraft(name='Sat', "
+                "sma_km=7000, ecc=0.001, inc_deg=28.5) or create_spacecraft(name='Sat', "
+                "cartesian_state=[7000, 0, 0, 0, 7.546, 0])."
             )
         else:
             creation = {"sma_km": sma_km, "ecc": ecc, "inc_deg": inc_deg,
                         "raan_deg": raan_deg, "aop_deg": aop_deg, "ta_deg": ta_deg}
             state = {"type": "keplerian", **creation}
 
-        self._add_spacecraft({"name": name, "epoch": epoch, "state": state})
+        if not replace and self._same_spacecraft(name, epoch, state):
+            return {"name": name, **creation, "epoch": epoch, "reused": True,
+                    "note": "This spacecraft already existed with these values: nothing "
+                            "was changed (its propagators and commands are kept)."}
+        existed = name in self._epochs
+        removed = self._add_spacecraft({"name": name, "epoch": epoch, "state": state},
+                                       replace=replace)
         self._epochs[name] = epoch
-        return {"name": name, **creation, "epoch": epoch}
+        out = {"name": name, **creation, "epoch": epoch}
+        if existed:
+            out.update(replaced=True, **removed)
+        return out
 
     @staticmethod
     def parse_tle(line1: str, line2: str) -> dict:
@@ -651,7 +766,8 @@ class GmatSession:
                           cd: float = 2.2,
                           drag_area_m2: float = 15.0,
                           cr: float = 1.8,
-                          srp_area_m2: float = 1.0) -> dict:
+                          srp_area_m2: float = 1.0,
+                          replace: bool = False) -> dict:
         """
         Adds a force model and a propagator for an existing spacecraft.
 
@@ -659,19 +775,41 @@ class GmatSession:
         of the mission's central body. Pass parameters to enrich the model
         (harmonics, third-bodies, drag, SRP). The integrator's maximum step is
         the step size, so the state history is sampled at least that often.
-        gravity_file=None picks the central body's default model.
+        gravity_file=None picks the Earth's default model (JGM3); around Luna a
+        field (degree >= 2) needs an explicit gravity_file.
+
+        The same call made twice returns the existing propagator ("reused").
+        replace=True recreates a propagator of that name: every command that
+        flew its spacecraft is removed, so the spacecraft starts again from
+        its creation state.
         """
         if spacecraft_name not in self._epochs:
             raise ValueError(f"No spacecraft named '{spacecraft_name}' in this session.")
         prop_name = propagator_name or f"Prop_{spacecraft_name}"
-        if prop_name in self.propagators:
+        args = {k: v for k, v in locals().items()
+                if k not in ("self", "propagator_name", "replace", "prop_name")}
+        args["third_bodies"] = list(third_bodies or [])
+        old = self.propagators.get(prop_name)
+        if old is not None and not replace:
+            if old.get("args") == args:
+                return {**self._propagator_info(prop_name, old), "reused": True,
+                        "note": "This propagator already existed with these values: nothing "
+                                "was changed (the spacecraft keeps its current state)."}
             raise ValueError(
-                f"A propagator named '{prop_name}' already exists in this session."
-            )
+                f"A propagator named '{prop_name}' already exists in this session, with "
+                f"other values. Pass replace=True to recreate it (the spacecraft then starts "
+                f"again from its creation state), give another propagator_name, or call "
+                f"reset_session to start over.")
         gravity_order = gravity_degree if gravity_order is None else gravity_order
         fm_name = f"FM_{prop_name}"
 
         draft = copy.deepcopy(self._draft)
+        commands_removed = 0
+        if old is not None:
+            commands_removed = self._strip_history(draft, old["spacecraft_name"])
+            if old["spacecraft_name"] != spacecraft_name:
+                commands_removed += self._strip_history(draft, spacecraft_name)
+            self._drop_propagator(draft, prop_name)
         sat = self._sat(draft, spacecraft_name)
         if enable_drag or enable_srp:
             sat["dry_mass_kg"] = dry_mass_kg
@@ -693,6 +831,10 @@ class GmatSession:
                                      "max_step_s": step_size_sec})
         mission = self._validate(draft)
         self._draft = draft
+        if old is not None:
+            del self.propagators[prop_name]
+            self._forget_history(old["spacecraft_name"])
+            self._forget_history(spacecraft_name)
 
         force_config = {
             "gravity_degree": gravity_degree,
@@ -716,26 +858,41 @@ class GmatSession:
             "force_config": force_config,
             "timeline": [],
             "total_propagated_sec": 0.0,
+            "integrator": integrator,
+            "args": args,
         }
+        out = self._propagator_info(prop_name, self.propagators[prop_name])
+        if old is not None:
+            out.update(replaced=True, commands_removed=commands_removed)
+        return out
+
+    @staticmethod
+    def _propagator_info(prop_name: str, entry: dict) -> dict:
         return {
             "propagator_name": prop_name,
-            "spacecraft_name": spacecraft_name,
-            "step_size_sec": step_size_sec,
-            "integrator": integrator,
-            "force_model": force_config,
+            "spacecraft_name": entry["spacecraft_name"],
+            "step_size_sec": entry["step_size_sec"],
+            "integrator": entry.get("integrator") or entry.get("args", {}).get("integrator"),
+            "force_model": entry["force_config"],
         }
 
     @_persisted
     def propagate(self, propagator_name: str, duration_sec: float = None,
                   stop_quantity: str = None, stop_value: float = None,
                   stop_apsis: str = None, stop_epoch: str = None,
-                  backward: bool = False, max_days: float = 30.0) -> dict:
+                  backward: bool = False, max_days: float = DEFAULT_MAX_DAYS) -> dict:
         """
         Propagates the spacecraft of this propagator until the first of the
         given stopping conditions (a duration, a quantity crossing a value,
         the next apsis, an epoch), and returns its final orbital state.
+
+        The answer starts with stop_met / stop_reason: stop_met is False when
+        the max_days safety bound ended the flight before any condition was
+        met. duration_sec is this segment only; elapsed_total_sec is the time
+        flown since the spacecraft's creation (initial_epoch).
         """
-        entry = self._entry(propagator_name)
+        propagator_name = self._resolve_propagator(propagator_name)
+        entry = self.propagators[propagator_name]
         sat_name = entry["spacecraft_name"]
         stops = []
         if duration_sec is not None:
@@ -772,6 +929,9 @@ class GmatSession:
                         f"{self._current_final()[sat_name].epoch_utc}"
                         f"{'' if backward else ' (backward=True goes back in time)'}.")
                 max_days = max(max_days, abs(days) + 1.0)
+            if duration_sec is not None:
+                # The duration is the horizon asked for: the guard must not come first.
+                max_days = max(max_days, duration_sec / 86400.0 + 1.0)
             cmd["max_days"] = max_days
         draft, results = self._try(lambda d: d["sequence"].append(cmd))
         final = results.final[sat_name]
@@ -781,12 +941,31 @@ class GmatSession:
             flown = round((epoch_to_jd(final.epoch_utc) - start) * 86400.0, 3)
         self._adopt(draft, results)
         self._record(entry, {"type": "propagate", "duration_sec": flown}, "propagated")
-        out = {"name": sat_name, "duration_sec": flown, "epoch": final.epoch_utc,
+        epoch_hit = stop_epoch is not None and final.epoch_utc == stops[-1]["epoch"]
+        if duration_sec is not None and abs(flown) >= duration_sec - 1.0:
+            reason = "duration"
+        elif epoch_hit:
+            reason = "stop_epoch"
+        elif not timed and abs(flown) >= max_days * 86400.0 - 1.0:
+            reason = "max_days"
+        else:
+            events = [n for n, v in (("stop_quantity", stop_quantity),
+                                     ("stop_apsis", stop_apsis),
+                                     ("stop_epoch", stop_epoch)) if v is not None]
+            reason = events[0] if len(events) == 1 else " or ".join(events)
+        out = {"stop_met": reason != "max_days", "stop_reason": reason,
+               "name": sat_name, "propagator_name": propagator_name,
+               "duration_sec": flown,
+               "elapsed_total_sec": round(self._elapsed(sat_name), 3),
+               "initial_epoch": self._epochs.get(sat_name),
+               "epoch": final.epoch_utc,
                **self._kep(_cartesian(final))}
-        if not timed and abs(flown) >= max_days * 86400.0 - 1.0 and                 not (stop_epoch is not None and final.epoch_utc == stops[-1]["epoch"]):
+        if reason == "max_days":
             out["warning"] = (
-                f"The stop condition was not met within max_days={max_days:g} days: the "
-                f"propagation was cut short by that safety bound. Raise max_days to go on.")
+                f"STOP CONDITION NOT MET: the propagation was cut by the max_days="
+                f"{max_days:g} days safety bound. The spacecraft is now at {final.epoch_utc} "
+                f"({flown / 86400.0:+.3f} days in this call). Propagate again (from here) "
+                f"or raise max_days.")
         return out
 
     # --- Maneuvers ----------------------------------------------------------------
@@ -811,7 +990,8 @@ class GmatSession:
                 "MJ2000Eq" (these three in an Earth-centered local frame), or
                 "Inertial" (delta-v expressed directly in EarthMJ2000Eq).
         """
-        entry = self._entry(propagator_name)
+        propagator_name = self._resolve_propagator(propagator_name)
+        entry = self.propagators[propagator_name]
         if frame not in _IMPULSIVE_FRAMES:
             raise ValueError(f"Frame '{frame}' unknown — expected one of "
                              f"{sorted(_IMPULSIVE_FRAMES[:3])} or 'Inertial'.")
@@ -876,7 +1056,8 @@ class GmatSession:
         early if the tank runs dry. segment_sec is ignored (kept for
         compatibility: the thrust is no longer discretized).
         """
-        entry = self._entry(propagator_name)
+        propagator_name = self._resolve_propagator(propagator_name)
+        entry = self.propagators[propagator_name]
         if duration_sec <= 0:
             raise ValueError("duration_sec must be strictly positive.")
         if direction not in _FINITE_BURN_DIRECTIONS:
@@ -963,7 +1144,8 @@ class GmatSession:
         after the burn, to a target value. The converged burn stays in the
         mission (and in the exported script) as a Target sequence.
         """
-        entry = self._entry(propagator_name)
+        propagator_name = self._resolve_propagator(propagator_name)
+        entry = self.propagators[propagator_name]
         if control not in _TARGET_CONTROL_AXIS:
             raise ValueError(
                 f"control '{control}' unknown — expected one of "
@@ -1023,7 +1205,8 @@ class GmatSession:
         Time remaining until the next periapsis/apoapsis/node from the
         spacecraft's current state (two-body Keplerian resolution).
         """
-        sat_name = self._entry(propagator_name)["spacecraft_name"]
+        propagator_name = self._resolve_propagator(propagator_name)
+        sat_name = self.propagators[propagator_name]["spacecraft_name"]
         final = self._current_final()[sat_name]
         return {"propagator_name": propagator_name,
                 **time_to_event(_cartesian(final), apsis, self._mu)}
@@ -1058,7 +1241,8 @@ class GmatSession:
         kept) are computed instead of all of them: a plot of a long mission does
         not need hundreds of thousands of points.
         """
-        entry = self._entry(propagator_name)
+        propagator_name = self._resolve_propagator(propagator_name)
+        entry = self.propagators[propagator_name]
         sat_name = entry["spacecraft_name"]
         report = self._results().reports.get(f"{HISTORY_PREFIX}{sat_name}") \
             if entry["timeline"] else None
@@ -1105,6 +1289,7 @@ class GmatSession:
         if self.central_body != "Earth":
             raise ValueError(f"The ground track is only computed around the Earth (the "
                              f"central body is {self.central_body}).")
+        propagator_name = self._resolve_propagator(propagator_name)
         samples = self.get_history(propagator_name, max_points)
         sat_name = self.propagators[propagator_name]["spacecraft_name"]
         gmst0 = gmst_rad(epoch_to_jd(self._epochs[sat_name]))

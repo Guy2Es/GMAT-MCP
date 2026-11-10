@@ -23,10 +23,15 @@ def register_spacecraft_tools(mcp):
         ta_deg: float = 0.0,
         epoch: str = "01 Jan 2026 00:00:00.000",
         cartesian_state: list = None,
+        replace: bool = False,
     ) -> dict:
         """
         Creates a spacecraft in GMAT, either from Keplerian orbital elements
         or from an inertial cartesian state. The two modes are exclusive.
+
+        Examples: create_spacecraft(name="Sat", sma_km=7000, ecc=0.001,
+        inc_deg=28.5); create_spacecraft(name="Sat", cartesian_state=[7000,
+        0, 0, 0, 7.546, 0]).
 
         Args:
             name: Unique spacecraft name (e.g. "Sat1").
@@ -39,10 +44,14 @@ def register_spacecraft_tools(mcp):
             epoch: UTCGregorian epoch (e.g. "01 Jan 2026 00:00:00.000").
             cartesian_state: Alternative to Keplerian elements — inertial state
                 [x, y, z, vx, vy, vz] in km and km/s (MJ2000Eq frame of the central body).
+            replace: The same call made twice returns the existing spacecraft
+                ("reused"). With different values it fails unless replace=True,
+                which recreates it and removes its propagators and every
+                command that flew it.
         """
         return session.create_spacecraft(
             name, sma_km, ecc, inc_deg, raan_deg, aop_deg, ta_deg,
-            epoch=epoch, cartesian_state=cartesian_state,
+            epoch=epoch, cartesian_state=cartesian_state, replace=replace,
         )
 
     @mcp.tool()

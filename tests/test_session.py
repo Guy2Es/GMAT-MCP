@@ -219,9 +219,14 @@ def test_gravity_file_defaults_to_the_central_bodys_model(s, tmp_path):
     s.reset()
     s.set_mission("M", base_path=str(tmp_path), central_body="Luna")
     s.create_spacecraft("Sat1", 1843.2, 0.04, 90)
-    made = s.create_propagator("Sat1", gravity_degree=50, third_bodies=["Earth", "Sun"])
-    assert made["force_model"]["gravity_file"] == "LP165P"
-    assert spec(s)["force_models"][0]["gravity"] == {"degree": 50, "order": 50}
+    with pytest.raises(ValueError, match="gravity_file is required around Luna"):
+        s.create_propagator("Sat1", gravity_degree=50, third_bodies=["Earth", "Sun"])
+    assert s.propagators == {}
+    made = s.create_propagator("Sat1", gravity_degree=50, gravity_file="GRGM900C",
+                               third_bodies=["Earth", "Sun"])
+    assert made["force_model"]["gravity_file"] == "GRGM900C"
+    assert spec(s)["force_models"][0]["gravity"] == {"degree": 50, "order": 50,
+                                                     "file": "GRGM900C"}
     with pytest.raises(ValueError, match="JGM3 model is not a Luna model"):
         s.create_propagator("Sat1", propagator_name="P2", gravity_degree=4, gravity_file="JGM3")
     assert [p["name"] for p in spec(s)["propagators"]] == ["Prop_Sat1"]   # nothing was kept
@@ -344,7 +349,8 @@ def test_the_session_survives_a_restart(fake, tmp_path):
     s1 = GmatSession(runner=fake, jobs_dir=str(tmp_path), state_file=state)
     s1.set_mission("LRO", base_path=str(tmp_path), central_body="Luna")
     s1.create_spacecraft("LRO1", 1843.2, 0.04, 90, aop_deg=270)
-    s1.create_propagator("LRO1", gravity_degree=20, third_bodies=["Earth", "Sun"])
+    s1.create_propagator("LRO1", gravity_degree=20, gravity_file="LP165P",
+                         third_bodies=["Earth", "Sun"])
     s1.propagate("Prop_LRO1", 600)
 
     s2 = GmatSession(runner=fake, jobs_dir=str(tmp_path), state_file=state)   # new process
@@ -475,5 +481,117 @@ def test_a_propagation_cut_by_max_days_says_so(chain):
     s.propagate("Prop_Sat1", 600)
     # the fake run ends 60 s after the start: pretend the guard was one minute
     out = s.propagate("Prop_Sat1", stop_apsis="periapsis", max_days=60 / 86400)
-    assert "max_days" in out.get("warning", "")
-    assert "warning" not in s.propagate("Prop_Sat1", stop_apsis="periapsis", max_days=30)
+    assert out["stop_met"] is False and out["stop_reason"] == "max_days"
+    assert list(out)[:2] == ["stop_met", "stop_reason"]          # read first, not last
+    assert "NOT MET" in out["warning"] and "max_days" in out["warning"]
+    assert out["elapsed_total_sec"] == pytest.approx(600 + out["duration_sec"])
+    met = s.propagate("Prop_Sat1", stop_apsis="periapsis", max_days=30)
+    assert met["stop_met"] and met["stop_reason"] == "stop_apsis" and "warning" not in met
+
+
+# --- Traps found by the benchmark replay ------------------------------------------------
+
+def test_a_duration_with_an_event_is_the_horizon_not_the_default_bound(chain):
+    runner, s = chain
+    s.create_spacecraft("Sat1", 7000, 0.001, 28.5)
+    s.create_propagator("Sat1")
+    out = s.propagate("Prop_Sat1", duration_sec=60 * 86400,
+                      stop_quantity="periapsis_radius_km", stop_value=6500)
+    assert runner.missions[-1].sequence[0].max_days == pytest.approx(61)
+    assert out["stop_met"] and out["stop_reason"] == "stop_quantity"
+    s.propagate("Prop_Sat1", stop_apsis="apoapsis")
+    assert runner.missions[-1].sequence[0].max_days == 60     # the default bound
+
+
+def test_the_answer_says_the_total_time_flown(s):
+    s.create_spacecraft("Sat1", 7000, 0.001, 28.5, epoch="01 Jan 2026 00:00:00.000")
+    s.create_propagator("Sat1")
+    s.propagate("Prop_Sat1", 600)
+    out = s.propagate("Prop_Sat1", 900)
+    assert out["duration_sec"] == 900 and out["elapsed_total_sec"] == 1500
+    assert out["initial_epoch"] == "01 Jan 2026 00:00:00.000"
+    assert out["stop_met"] and out["stop_reason"] == "duration"
+
+
+def test_a_spacecraft_name_stands_for_its_only_propagator(s):
+    s.create_spacecraft("Sat1", 7000, 0.001, 28.5)
+    s.create_propagator("Sat1")
+    assert s.propagate("Sat1", 600)["propagator_name"] == "Prop_Sat1"
+    assert s.time_to_apsis("Sat1")["propagator_name"] == "Prop_Sat1"
+    with pytest.raises(ValueError, match="Did you mean 'Prop_Sat1'"):
+        s.propagate("Prop_Sat", 600)
+    s.create_propagator("Sat1", propagator_name="Fine")
+    with pytest.raises(ValueError, match="several propagators: Prop_Sat1, Fine"):
+        s.propagate("Sat1", 600)
+
+
+def test_the_same_creation_twice_is_reused(s):
+    s.create_spacecraft("Sat1", 7000, 0.001, 28.5)
+    s.create_propagator("Sat1", gravity_degree=4)
+    s.propagate("Prop_Sat1", 600)
+    again = s.create_spacecraft("Sat1", 7000, 0.001, 28.5)
+    assert again["reused"] and again["sma_km"] == 7000
+    prop = s.create_propagator("Sat1", gravity_degree=4)
+    assert prop["reused"] and prop["propagator_name"] == "Prop_Sat1"
+    assert len(spec(s)["sequence"]) == 1                     # nothing was undone
+    with pytest.raises(ValueError, match="replace=True"):
+        s.create_propagator("Sat1", gravity_degree=8)
+    with pytest.raises(ValueError, match="replace=True"):
+        s.create_spacecraft("Sat1", 8000, 0.0, 0)
+
+
+def test_replace_starts_the_spacecraft_again(s):
+    s.create_spacecraft("Sat1", 7000, 0.001, 28.5)
+    s.create_spacecraft("Sat2", 8000, 0.0, 50)
+    s.create_propagator("Sat1")
+    s.create_propagator("Sat2")
+    s.propagate("Prop_Sat1", 600)
+    s.apply_impulsive_burn("Prop_Sat1", 0.1)
+    s.propagate("Prop_Sat2", 600)
+
+    out = s.create_propagator("Sat1", gravity_degree=8, replace=True)
+    assert out["replaced"] and out["commands_removed"] == 2
+    assert spec(s)["force_models"][-1]["gravity"]["degree"] == 8
+    assert [c["propagator"] for c in spec(s)["sequence"]] == ["Prop_Sat2"]   # Sat2 untouched
+    assert s.propagators["Prop_Sat1"]["total_propagated_sec"] == 0
+    s.propagate("Prop_Sat1", 600)
+    assert s.apply_impulsive_burn("Prop_Sat1", 0.1)["burn_name"] == "Burn_Prop_Sat1_1"
+
+    out = s.create_spacecraft("Sat1", 7100, 0.0, 28.5, replace=True)
+    assert out["replaced"] and out["propagators_removed"] == ["Prop_Sat1"]
+    assert out["commands_removed"] == 2
+    assert "Prop_Sat1" not in s.propagators and s.list_spacecraft() == ["Sat2", "Sat1"]
+    assert [p["name"] for p in spec(s)["propagators"]] == ["Prop_Sat2"]
+    s.create_propagator("Sat1")                               # the name is free again
+    assert "replaced" not in s.create_spacecraft("Sat3", 7000, 0.0, 0, replace=True)
+
+
+def test_the_epoch_is_a_quantity_too(s):
+    s.create_spacecraft("Sat1", 7000, 0.001, 28.5)
+    res = s.get_parameters("Sat1", ["epoch", "sma_km"])
+    assert set(res["values"]) == {"epoch_utc", "sma_km"}
+
+
+def test_an_unwritable_base_path_falls_back_to_the_default_folder(s, tmp_path, monkeypatch):
+    import gmat_session
+    monkeypatch.setattr(gmat_session, "PROJECT_DIR", str(tmp_path / "project"))
+    blocker = tmp_path / "a_file"
+    blocker.write_text("not a folder", encoding="utf-8")
+    out = s.set_mission("M", base_path=str(blocker))
+    assert out["output_dir"] == str(tmp_path / "project" / "output" / "M")
+    assert "cannot be used" in out["warning"]
+    assert "warning" not in s.set_mission("M", base_path=str(tmp_path))
+
+
+def test_a_long_run_answers_running_through_the_tools(tmp_path):
+    from tools.running import answers_while_running
+    runner, s = slow_session(tmp_path)
+    s.create_spacecraft("Sat1", 7000, 0.001, 28.5)
+    s.create_propagator("Sat1")
+    primed(runner, s)
+    propagate = answers_while_running(s.propagate)
+    out = propagate("Prop_Sat1", 600)
+    assert out["status"] == "running" and out["retry_same_call"] is True
+    assert "Not an error" in out["message"] and out["job_id"]
+    runner.release.set()
+    assert propagate("Prop_Sat1", 600)["duration_sec"] == 600

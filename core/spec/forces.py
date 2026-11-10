@@ -19,6 +19,8 @@ GRAVITY_FILES = {
     },
 }
 DEFAULT_GRAVITY_FILE = {"Earth": "JGM3", "Luna": "LP165P"}
+# Bodies whose field model must be named (the default is only used for a point mass).
+EXPLICIT_MODEL_BODIES = ("Luna",)
 
 ThirdBody = Annotated[Literal[BODIES], BeforeValidator(normalize_body)]
 
@@ -32,7 +34,7 @@ class Gravity(BaseSpec):
     order: Optional[int] = Field(None, ge=0, description="Defaults to the degree.")
     file: Optional[Literal["JGM2", "JGM3", "EGM96", "LP165P", "GRGM900C"]] = Field(
         None, description="Potential model. Earth: JGM2, JGM3 (default) or EGM96; "
-                          "Luna: LP165P (default) or GRGM900C.")
+                          "Luna: GRGM900C or LP165P, required for degree >= 2.")
 
     @model_validator(mode="after")
     def _order(self):
@@ -51,6 +53,13 @@ class Gravity(BaseSpec):
     def check_for(self, central_body: str) -> None:
         """ValueError when the model does not exist for the body or the degree is too high."""
         models = GRAVITY_FILES[central_body]
+        if central_body in EXPLICIT_MODEL_BODIES and self.file is None and self.degree >= 2:
+            # The two lunar fields differ enough to change a lifetime by weeks:
+            # never pick one silently.
+            raise ValueError(
+                f"gravity_file is required around {central_body} for a field (degree >= 2): "
+                + " or ".join(f"'{m}' (up to degree {models[m][1]})"
+                              for m in sorted(models, key=lambda m: -models[m][1])) + ".")
         name = self.model_for(central_body)
         if name not in models:
             raise ValueError(f"The {name} model is not a {central_body} model "

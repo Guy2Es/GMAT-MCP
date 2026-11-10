@@ -150,7 +150,8 @@ and `sgp4` (TLE import). Reinstall if needed:
   latitude/longitude, beta angle, C3, distance to a body, fuel per tank...),
   `get_parameters` (their values at the end of the mission, computed by GMAT)
 - **Analysis / viz**: `plot_trajectory_3d`, `plot_orbital_elements`,
-  `plot_ground_track`, `export_data`, `get_report`
+  `plot_ground_track` (PNG shown in the chat; `GMCP_PLOT_IMAGES=0` returns the JSON summary
+  only, for models without image input), `export_data`, `get_report`
 - **Export**: `export_script` (GMAT `.script`), `export_python`
 - **Analytic calculations**: `suggest_hohmann_transfer`,
   `suggest_bielliptic_transfer`, `combined_plane_change`, `solve_lambert`,
@@ -161,7 +162,8 @@ and `sgp4` (TLE import). Reinstall if needed:
 ## Known limitations
 - **One central body per mission**: Earth (default) or Luna, chosen with `central_body`
   (`set_mission` tool, or the field of a spec given to `run_mission`). Around the Moon the
-  gravity models are `LP165P` (degree up to 165, default) and `GRGM900C` (GRAIL, up to 360);
+  gravity models are `LP165P` (degree up to 165) and `GRGM900C` (GRAIL, up to 360), to be
+  named in `gravity_file` for any field (degree >= 2): the tool does not pick one;
   the Earth and Sun go in `third_bodies`. There is no drag, TLE, TEME frame or ground track
   around the Moon, and the analytic tools (Hohmann, Lambert, `validate_orbit`...) stay
   Earth-based. An Earth-to-Moon transfer in a single mission is not supported yet.
@@ -173,21 +175,33 @@ and `sgp4` (TLE import). Reinstall if needed:
   millisecond, so after an event stop (apsis, quantity) the state can differ from a one-run
   replay by under a metre (at most ~4 m in low orbit); whole-second durations agree to the
   millimetre. A mission that measures `elapsed_s` or has an empty tank is replayed whole.
-- **`max_days`** (30 days by default) only bounds the stops that may never happen (apsis, quantity
-  crossing); `stop_epoch` reaches its date whatever it is, and a bound that cuts a propagation
-  short is reported in a `warning`.
+- **`max_days`** (60 days by default) only bounds the stops that may never happen (apsis,
+  quantity crossing). `stop_epoch` reaches its date whatever it is, and a `duration_sec` given
+  with an event stop is the horizon. A bound that cuts a propagation leads the answer with
+  `stop_met: false` and `stop_reason: "max_days"`, and adds a `warning`. Every `propagate`
+  continues from the current state. `duration_sec` is the time flown by the call, and
+  `elapsed_total_sec` the total since the spacecraft's creation.
+- **Starting over**: calling `create_spacecraft` or `create_propagator` again with the same
+  values returns the existing object. `replace=True` recreates it, removes the commands that
+  flew the spacecraft, and the spacecraft starts again from its creation state.
+  `reset_session` empties everything. `propagate` accepts a spacecraft's name for its only
+  propagator (`Prop_<name>` by default).
 - **Long simulations**: MCP clients give up on a tool call after about 60 s (that limit is
   the client's, or the bridge to your computer's: the server cannot raise it). A run still
   going after 45 s (`GMCP_WAIT_S`) keeps running in the background, up to 15 min
-  (`GMCP_RUN_TIMEOUT_S`), and the call fails with "still going". Repeating exactly the same
-  call joins that run and returns its result; `get_job_status` tells whether it is still
+  (`GMCP_RUN_TIMEOUT_S`), and the call returns `{"status": "running", "retry_same_call": true}`
+  (a normal answer, not an error). Repeating exactly the same call joins that run and returns
+  its result; `get_job_status` tells whether it is still
   running. Only one run goes at a time. For weeks around the Moon, propagate in shorter
-  steps or with a lower gravity degree.
+  steps or with a lower gravity degree. A harness whose client waits longer (an agent
+  benchmark, for instance) can raise `GMCP_WAIT_S`, e.g. to 600, so that calls simply wait.
 - **Saved session**: the mission being built is written to `output/_session.json` after
   each change and reloaded when the server starts, so a server restarted by its client finds
   its spacecraft again (`get_mission_info` then says `restored_from_disk`).
   `GMCP_SESSION_FILE` changes the path; set it empty to turn saving off. Computed results
-  are not saved: the next call replays the mission.
+  are not saved: the next call replays the mission. Two servers that share one `output/`
+  folder read each other's session: give each one its own `GMCP_SESSION_FILE`, or an empty
+  one, as an agent benchmark should.
 - **`target_maneuver`** measures the goal right after the burn. A periapsis-radius goal
   from below is ill-posed (past circularization the current point becomes the
   periapsis): target `sma_km` or `ecc` to circularize.
